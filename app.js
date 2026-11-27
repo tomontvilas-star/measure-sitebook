@@ -53,7 +53,8 @@
     queue: [],          // values waiting for confirmation, head is being asked
     phase: 'idle',      // idle | listening-value | speaking | listening-confirm | confirm
     heard: '', status: '', error: '',
-    handsFree: false, epoch: 0, ear: null, misses: 0, unclear: 0, micBlocked: false
+    handsFree: false, epoch: 0, ear: null, misses: 0, unclear: 0, micBlocked: false,
+    view: location.hash === '#cut' ? 'saw' : 'measure', sawKey: null, sawUndo: [], sawRead: false
   };
   window.__measure = { S, get db() { return db; }, Store };
 
@@ -74,6 +75,8 @@
     return speechSynthesis.getVoices().filter((v) => rankVoice(v) >= 0).sort((a, b) => rankVoice(b) - rankVoice(a) || a.name.localeCompare(b.name));
   }
   function pickVoice() {
+    const base = location.origin + location.pathname;
+    $('linkMeasure').value = base + '#measure'; $('linkCut').value = base + '#cut';
     const vs = englishVoices();
     voice = vs.find((v) => v.voiceURI === db.settings.voiceURI) || vs[0] || null;
   }
@@ -128,11 +131,13 @@
       S.ear = null; clearTimeout(tok.timer);
       if (tok.alts) heardText(purpose, tok.alts, 'voice');
       else if (tok.err && !['no-speech', 'aborted'].includes(tok.err)) earError(tok.err);
-      else missed(purpose, '');
+      else if (purpose === 'saw') sawMissed('');
+      else missed(purpose === 'name' ? 'value' : purpose, '');
     };
-    tok.timer = setTimeout(() => { if (live()) { try { r.stop(); } catch (x) { /* ignore */ } } }, 9000);
+    tok.timer = setTimeout(() => { if (live()) { try { r.stop(); } catch (x) { /* ignore */ } } }, purpose === 'saw' ? 8000 : 9000);
     try { r.start(); } catch (e) { S.ear = null; earError('start-failed'); return; }
-    S.phase = purpose === 'confirm' ? 'listening-confirm' : 'listening-value';
+    keepAwake();
+    S.phase = purpose === 'confirm' ? 'listening-confirm' : purpose === 'saw' ? 'listening-saw' : purpose === 'name' ? 'listening-name' : 'listening-value';
     S.status = ''; render();
   }
   function earError(code) {
@@ -177,12 +182,65 @@
   }
 
   function heardText(purpose, alts, via) {
+    if (purpose === 'saw') return handleSaw(alts);
     if (purpose === 'confirm' && S.queue.length) return handleConfirm(alts, via);
+    if (purpose === 'name') return handleName(alts, via);
     return handleValue(alts, via);
+  }
+
+  /* ---------------- windows: names, next window ---------------- */
+  function switchOpening(id) {
+    S.queue = []; db.current.openingId = id;
+    S.field = L.nextUnconfirmed(opening().values, null, modeOf(opening())) || keysOf(opening())[0];
+    persist();
+  }
+  function isComplete(o) { return keysOf(o).every((k) => L.confirmedValue(o.values, k) !== null); }
+  async function nextWindow() {
+    const s = survey(), i = s.openings.indexOf(opening());
+    let o = s.openings.slice(i + 1).find((x) => !isComplete(x));
+    let fresh = false;
+    if (!o) {
+      o = newOpening(s.openings.length + 1, { mode: modeOf(opening()), kind: opening().kind });
+      if (!change(() => s.openings.push(o))) return pause('Could not add a window. Storage full?');
+      fresh = true;
+    }
+    S.view = 'measure'; switchOpening(o.id); S.heard = '';
+    S.status = fresh ? 'New window. Say the room name, or the first size.' : o.label + '.';
+    render();
+    if (!S.handsFree) return;
+    const ep = S.epoch;
+    await speak(fresh ? 'New window. Room name?' : o.label + '. ' + label(S.field) + '.');
+    if (ep !== S.epoch) return;
+    listen(fresh ? 'name' : 'value');
+  }
+  function rename(name) {
+    const op = opening();
+    if (!change(() => { op.label = name; })) return false;
+    toast('Named ' + name); return true;
+  }
+  function handleName(alts, via) {
+    const a = alts[0] || '';
+    S.heard = a;
+    if (alts.some((x) => L.parseNumbers(x).length) || alts.some((x) => L.parseMeasureCommand(x))) return handleValue(alts, via);
+    const u = L.parseUtterance(a, {});
+    if (u.command) return command(u.command);
+    const name = L.parseMeasureCommand('call it ' + a);
+    if (!name || name.cmd !== 'name') return missed('value', a);
+    if (!rename(name.name)) return;
+    return sayThenListen(name.name + '. ' + label(S.field) + '.', 'value');
+  }
+  function measureCommand(mc) {
+    if (mc.cmd === 'nextWindow') return nextWindow();
+    if (mc.cmd === 'cut') return startSaw(opening().id, true);
+    if (mc.cmd === 'name') { if (rename(mc.name)) return sayThenListen(mc.name + '. ' + label(S.field) + '.', 'value'); }
   }
 
   function handleValue(alts, via) {
     let pick = null, cmd = null, amb = false;
+    for (const a of alts) {
+      const mc = L.parseMeasureCommand(a);
+      if (mc) { S.heard = a; return measureCommand(mc); }
+    }
     for (const a of alts) {
       const u = L.parseUtterance(a, { field: S.field, mode: modeOf(opening()) });
       if (u.items.length) { pick = { u, a }; break; }
@@ -253,6 +311,8 @@
       hit.o.values = L.confirmValue(hit.o.values, p.field, p.value, { via: p.via, heard: String(p.heard || '').slice(0, 120) });
     } catch (e) { S.queue.shift(); return pause('That value could not be used. Nothing saved.'); }
     hit.s.history.push({ t: Date.now(), openingId: hit.o.id, field: p.field, value: p.value, prev, via: p.via });
+    const bead = L.PIECES.find((x) => x.from === p.field);
+    if (bead && hit.o.cuts && hit.o.cuts[bead.piece] && prev !== p.value) { hit.o.cuts = Object.assign({}, hit.o.cuts); delete hit.o.cuts[bead.piece]; }
     hit.s.updatedAt = Date.now();
     if (!Store.save(db)) {
       db = JSON.parse(before);                    // saved value is untouched
@@ -275,8 +335,11 @@
       S.phase = 'idle'; render();
       const w = L.workshop(op.values, modeOf(op));
       const ep = S.epoch;
-      if (saved) await speak('All measurements saved for ' + op.label + '. Workshop size ' + L.sayNumber(w.width.value) + ' by ' + L.sayNumber(w.height.value) + '.');
-      if (ep === S.epoch) { S.handsFree = false; S.phase = 'idle'; S.status = 'All saved for ' + op.label + '.'; render(); }
+      if (saved) await speak(op.label + ' done. Workshop size ' + L.sayNumber(w.width.value) + ' by ' + L.sayNumber(w.height.value) + '. Say cut it, or next window.');
+      if (ep !== S.epoch) return;
+      S.status = op.label + ' done. Say “cut it” or “next window”.';
+      if (S.handsFree && saved && SR && !S.micBlocked) { listen('value'); return; }
+      S.handsFree = false; S.phase = 'idle'; render();
       return;
     }
     S.field = next;
@@ -314,10 +377,168 @@
     }
   }
 
+
+  /* ---------------- saw mode ---------------- */
+  const sawItems = () => L.cutList(survey().openings);
+  function sawCurrent() {
+    const items = sawItems();
+    let cur = items.find((x) => x.key === S.sawKey && x.length !== null);
+    if (!cur) cur = items.find((x) => !x.cut && x.length !== null) || items.find((x) => x.length !== null) || null;
+    S.sawKey = cur ? cur.key : null;
+    return cur;
+  }
+  function sawFindNext(fromKey, wantUncut) {
+    const items = sawItems().filter((x) => x.length !== null);
+    const i = items.findIndex((x) => x.key === fromKey);
+    for (let k = 1; k <= items.length; k++) { const it = items[(i + k) % items.length]; if (!wantUncut || !it.cut) return it; }
+    return null;
+  }
+  function keepAwake() {
+    try { if (navigator.wakeLock && !S.wake) navigator.wakeLock.request('screen').then((w) => { S.wake = w; w.addEventListener('release', () => { S.wake = null; }); }).catch(() => {}); } catch (e) { /* ignore */ }
+  }
+  function startSaw(openingId, speakIt) {
+    S.epoch++; abortEar(); hush();
+    S.view = 'saw'; S.queue = [];
+    const items = sawItems().filter((x) => x.length !== null);
+    const first = items.find((x) => x.openingId === openingId && !x.cut) || items.find((x) => !x.cut) || items[0];
+    S.sawKey = first ? first.key : null;
+    history.replaceState(null, '', '#cut');
+    render();
+    if (speakIt && S.handsFree) sawSay();
+  }
+  async function sawSay(prefix) {
+    const cur = sawCurrent();
+    S.sawRead = true;
+    const ep = S.epoch;
+    if (!cur) { render(); await speak('Nothing to cut yet. Measure a window first.'); if (ep === S.epoch) { S.phase = 'idle'; render(); } return; }
+    render();
+    await speak((prefix || '') + L.sawSpeech(cur));
+    if (ep !== S.epoch) return;
+    if (S.handsFree && SR && !S.micBlocked) listen('saw'); else { S.phase = 'idle'; render(); }
+  }
+  function sawMicTap() {
+    unlockAudio(); keepAwake();
+    if (S.phase !== 'idle' && S.phase !== 'confirm') return pause('Stopped. Your place is kept.');
+    if (!SR || S.micBlocked) { sawSay(); return; }
+    S.error = ''; S.handsFree = true; S.misses = 0;
+    if (!S.sawRead) return sawSay();
+    listen('saw');
+  }
+  function markCut(item, on) {
+    const hit = findOpening(item.openingId); if (!hit) return false;
+    return change(() => {
+      hit.o.cuts = Object.assign({}, hit.o.cuts);
+      if (on) hit.o.cuts[item.piece] = Date.now(); else delete hit.o.cuts[item.piece];
+    }, 'Could not save the tick — nothing changed. Storage full?');
+  }
+  function sawCutNext() {
+    const cur = sawCurrent(); if (!cur) return;
+    if (!markCut(cur, true)) { S.handsFree = false; S.phase = 'idle'; render(); speak('Not saved.'); return; }
+    S.sawUndo.push(cur.key);
+    const next = sawFindNext(cur.key, true);
+    if (!next) { S.sawKey = cur.key; render(); return sayEnd('All staff beads cut.'); }
+    S.sawKey = next.key;
+    const sameWin = next.openingId === cur.openingId;
+    sawSay(sameWin ? '' : 'Next window. ');
+  }
+  async function sayEnd(text) {
+    const ep = S.epoch; render(); await speak(text);
+    if (ep === S.epoch) { S.handsFree = false; S.phase = 'idle'; S.status = text; render(); }
+  }
+  function sawBack() {
+    const key = S.sawUndo.pop();
+    const items = sawItems();
+    if (key) { const it = items.find((x) => x.key === key); if (it && markCut(it, false)) { S.sawKey = key; return sawSay('Back. '); } }
+    const list = items.filter((x) => x.length !== null), i = list.findIndex((x) => x.key === S.sawKey);
+    if (i > 0) S.sawKey = list[i - 1].key;
+    return sawSay('Back. ');
+  }
+  function sawMissed(heard) {
+    S.misses++;
+    S.status = heard ? 'Didn’t understand “' + heard.slice(0, 40) + '”.' : '';
+    if (S.handsFree && S.misses < 4) { listen('saw'); return; }   // keep listening quietly while you cut
+    pause('Stopped listening. Tap the mic when you need me.');
+  }
+  function handleSaw(alts) {
+    const s = survey();
+    const wins = s.openings.map((o, index) => ({ label: o.label, index }));
+    let r = { cmd: 'none' };
+    for (const a of alts) { const x = L.parseSaw(a, wins); if (x.cmd !== 'none') { r = x; S.heard = a; break; } }
+    if (r.cmd === 'none') { S.heard = alts[0] || ''; return sawMissed(S.heard); }
+    S.misses = 0;
+    const cur = sawCurrent();
+    switch (r.cmd) {
+      case 'repeat': return sawSay();
+      case 'cut': return sawCutNext();
+      case 'back': return sawBack();
+      case 'skip': { const n = cur && sawFindNext(cur.key, true); if (n) S.sawKey = n.key; return sawSay(); }
+      case 'stop': return pause('Stopped. Your place is kept.');
+      case 'measure': { if (cur) { db.current.openingId = cur.openingId; } S.view = 'measure'; history.replaceState(null, '', '#measure'); const o = opening(); if (isComplete(o)) return nextWindow(); switchOpening(o.id); return sayThenListen(o.label + '. ' + label(S.field) + '.', 'value'); }
+      case 'nextWindow': {
+        const items = sawItems().filter((x) => x.length !== null && !x.cut);
+        const n = items.find((x) => cur && x.openingIndex > cur.openingIndex) || items[0];
+        if (!n) return sayEnd('All staff beads cut.');
+        S.sawKey = n.key; return sawSay();
+      }
+      case 'left': {
+        const items = sawItems(), todo = items.filter((x) => x.length !== null && !x.cut);
+        const wnames = [...new Set(todo.map((x) => x.windowLabel))];
+        const missing = [...new Set(items.filter((x) => x.length === null).map((x) => x.windowLabel))];
+        const t = todo.length ? `${todo.length} piece${todo.length === 1 ? '' : 's'} left: ${wnames.join(', ')}.` : 'Nothing left to cut.';
+        return speakThenSaw(t + (missing.length ? ' Not measured yet: ' + missing.join(', ') + '.' : ''));
+      }
+      case 'which': return speakThenSaw(cur ? cur.windowLabel + ', ' + cur.label.toLowerCase() + '.' : 'No window yet.');
+      case 'piece': {
+        const winIdx = r.window !== null ? r.window : (cur ? cur.openingIndex : 0);
+        const o = s.openings[winIdx];
+        if (!o) return speakThenSaw('I can’t find that window.');
+        const its = sawItems().filter((x) => x.openingIndex === winIdx);
+        let piece = r.piece;
+        if (piece === 'side') { const l = its.find((x) => x.piece === 'left'); piece = l && !l.cut ? 'left' : 'right'; }
+        const it = piece ? its.find((x) => x.piece === piece) : (its.find((x) => !x.cut && x.length !== null) || its[0]);
+        if (!it) return speakThenSaw('No staff beads for ' + o.label + '.');
+        if (it.length === null) return speakThenSaw(o.label + ', ' + it.label.toLowerCase() + ' is not measured yet.');
+        S.sawKey = it.key; return sawSay();
+      }
+    }
+  }
+  async function speakThenSaw(t) {
+    const ep = S.epoch; await speak(t);
+    if (ep !== S.epoch) return;
+    if (S.handsFree) listen('saw'); else { S.phase = 'idle'; render(); }
+  }
+  function renderSaw() {
+    const items = sawItems(), cur = sawCurrent();
+    const done = items.filter((x) => x.cut && x.length !== null).length, total = items.filter((x) => x.length !== null).length;
+    $('sawWin').textContent = cur ? cur.windowLabel : 'No windows measured';
+    $('sawProg').textContent = total ? `${done} of ${total} cut` : '';
+    $('sawPiece').textContent = cur ? cur.label : 'Measure a window first';
+    const len = $('sawLen');
+    len.textContent = cur ? L.fmt(cur.length) : '—';
+    len.className = 'saw-len num' + (cur && cur.cut ? ' done' : '');
+    $('sawNote').textContent = cur ? (cur.cut ? 'Already cut · ' : '') + 'Mitre both ends · long point' : '';
+    const on = S.phase !== 'idle' && S.phase !== 'confirm';
+    $('sawStatus').className = 'status ' + (S.phase.startsWith('listening') ? 'listening' : S.phase === 'speaking' ? 'speaking' : '');
+    $('sawStatusText').textContent = S.phase === 'listening-saw' ? 'Listening… again, next, back or a piece' : S.phase === 'speaking' ? 'Speaking…' : (S.status || 'Tap the mic — it reads the piece, then listens');
+    const h = $('sawHeard');
+    if (S.heard) { h.innerHTML = 'Heard <q></q>'; h.querySelector('q').textContent = S.heard; } else h.textContent = 'What I hear shows here.';
+    const mic = $('sawMic');
+    mic.setAttribute('aria-pressed', String(on)); mic.setAttribute('aria-label', on ? 'Stop listening' : 'Start listening');
+    $('sawMicLabel').textContent = on ? 'Tap to stop' : 'Tap to speak';
+    $('sawCut').disabled = !cur;
+    let lastWin = null, html = '';
+    items.forEach((x) => {
+      if (x.openingId !== lastWin) { html += `<li><h4>${esc(x.windowLabel)}</h4></li>`; lastWin = x.openingId; }
+      const cls = [x.cut ? 'cut' : '', cur && x.key === cur.key ? 'cur' : '', x.length === null ? 'miss' : ''].join(' ');
+      html += `<li class="${cls}"><button data-key="${esc(x.key)}" ${x.length === null ? 'disabled' : ''}><span>${esc(x.label)}${x.cut ? ' · cut' : ''}</span><b>${x.length === null ? 'not measured' : L.fmt(x.length)}</b></button></li>`;
+    });
+    $('cutList').innerHTML = html || '<li class="empty-note">No windows yet.</li>';
+  }
+
   /* ---------------- user actions ---------------- */
   function micTap() {
     unlockAudio();
-    if (S.phase === 'listening-value' || S.phase === 'listening-confirm' || S.phase === 'speaking') return pause('Stopped. Your place is kept.');
+    if (S.phase.startsWith('listening') || S.phase === 'speaking') return pause('Stopped. Your place is kept.');
     if (!SR) { S.error = 'Voice recognition is not available in this browser. Type the number, or use the microphone on the iPad keyboard.'; render(); return; }
     if (S.micBlocked) { render(); return; }
     S.error = ''; S.handsFree = true; S.misses = 0; S.unclear = 0;
@@ -360,6 +581,10 @@
 
   /* ---------------- rendering ---------------- */
   function render() {
+    const saw = S.view === 'saw';
+    $('saw').hidden = !saw; document.querySelector('main').hidden = saw; $('openings').hidden = saw;
+    $('tabMeasure').setAttribute('aria-selected', String(!saw)); $('tabCut').setAttribute('aria-selected', String(saw));
+    if (saw) { renderSaw(); $('surveyName').textContent = survey().name; return; }
     const s = survey(), op = opening(), vals = op.values;
     $('surveyName').textContent = s.name;
     $('openings').innerHTML = s.openings.map((o) => {
@@ -376,7 +601,7 @@
     if (!ks.includes(S.field)) S.field = L.nextUnconfirmed(vals, null, mode) || ks[0];
 
     const pend = S.queue[0];
-    $('pills').style.gridTemplateColumns = `repeat(${ks.length === 8 && innerWidth < 560 ? 4 : ks.length},minmax(0,1fr))`;
+    $('pills').style.gridTemplateColumns = `repeat(${innerWidth < 560 ? (ks.length === 8 ? 4 : 3) : ks.length},minmax(0,1fr))`;
     $('pills').innerHTML = ks.map((k) => L.FIELD[k]).map((f, i) => {
       const v = L.confirmedValue(vals, f.key);
       const q = S.queue.find((x) => x.field === f.key);
@@ -404,6 +629,7 @@
     const phaseText = {
       'listening-value': 'Listening… say ' + label(S.field).toLowerCase(),
       'listening-confirm': 'Listening… yes or no?',
+      'listening-name': 'Listening… room name?',
       speaking: 'Reading back…',
       confirm: 'Correct? Say yes or no, or tap.',
       idle: SR && !S.micBlocked ? 'Tap the mic and say the measurement' : 'Type the measurement'
@@ -415,6 +641,7 @@
     const mic = $('mic'), on = S.phase !== 'idle' && S.phase !== 'confirm';
     mic.setAttribute('aria-pressed', String(on));
     mic.setAttribute('aria-label', on ? 'Stop listening' : 'Start listening');
+    keepAwakeIfNeeded(on);
     mic.disabled = !SR || S.micBlocked;
     $('micLabel').textContent = !SR || S.micBlocked ? 'Voice off' : on ? 'Tap to stop' : (S.queue.length ? 'Tap to answer' : 'Tap to speak');
     $('yesBtn').disabled = !pend; $('noBtn').disabled = !pend;
@@ -425,7 +652,9 @@
     renderWorkshop(op);
     renderHistory(s, op);
   }
+  function keepAwakeIfNeeded(on) { if (on) keepAwake(); }
   function renderHeard(live) {
+    if (S.view === 'saw') { renderSaw(); return; }
     const h = $('heard');
     if (!S.heard) { h.innerHTML = '<span style="opacity:.7">What I hear shows here.</span>'; return; }
     h.innerHTML = (live ? 'Hearing ' : 'Heard ') + '<q></q>';
@@ -565,6 +794,19 @@
 
   /* ---------------- events ---------------- */
   $('mic').addEventListener('click', micTap);
+  $('sawMic').addEventListener('click', sawMicTap);
+  $('sawCut').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); hush(); sawCutNext(); });
+  $('sawBack').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); hush(); sawBack(); });
+  $('sawAgain').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); sawSay(); });
+  $('sawSkip').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); hush(); const c = sawCurrent(); const n = c && sawFindNext(c.key, true); if (n) S.sawKey = n.key; sawSay(); });
+  $('sawMeasure').addEventListener('click', () => { S.epoch++; abortEar(); hush(); S.handsFree = false; S.phase = 'idle'; S.view = 'measure'; history.replaceState(null, '', '#measure'); render(); });
+  $('cutList').addEventListener('click', (e) => { const b = e.target.closest('[data-key]'); if (!b) return; unlockAudio(); S.epoch++; abortEar(); hush(); S.sawKey = b.dataset.key; S.handsFree = false; sawSay(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+  $('tabMeasure').addEventListener('click', () => { S.epoch++; abortEar(); hush(); S.handsFree = false; S.phase = S.queue.length ? 'confirm' : 'idle'; S.view = 'measure'; history.replaceState(null, '', '#measure'); render(); });
+  $('tabCut').addEventListener('click', () => { S.handsFree = false; startSaw(opening().id, false); });
+  $('nextWinBtn').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); hush(); S.handsFree = false; nextWindow(); });
+  $('cutItBtn').addEventListener('click', () => { startSaw(opening().id, false); });
+  $('notNow').addEventListener('click', () => { $('start').hidden = true; });
+  $('startBtn').addEventListener('click', () => { $('start').hidden = true; if (S.view === 'saw') sawMicTap(); else micTap(); });
   $('yesBtn').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); hush(); if (S.queue[0]) commit(S.queue[0]); });
   $('noBtn').addEventListener('click', () => {
     S.epoch++; abortEar(); hush();
@@ -646,9 +888,14 @@
   $('setVoice').addEventListener('change', () => { change(() => { db.settings.voice = $('setVoice').checked; }); });
   $('setAuto').addEventListener('change', () => { change(() => { db.settings.auto = $('setAuto').checked; }); });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && (S.phase === 'listening-value' || S.phase === 'listening-confirm' || S.phase === 'speaking')) pause('Paused while the app was in the background. Your place is kept.');
+    if (document.hidden && (S.phase.startsWith('listening') || S.phase === 'speaking')) pause('Paused while the app was in the background. Your place is kept.');
   });
 
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && S.wake === null && S.handsFree) keepAwake(); });
+  if (location.hash === '#cut' || location.hash === '#measure') {          // opened from a Siri shortcut
+    $('startTitle').textContent = location.hash === '#cut' ? 'Tap to start cutting' : 'Tap to start measuring';
+    $('start').hidden = false;
+  }
   if (!storageOk) S.error = 'This browser is not keeping data (private browsing?). Measurements will not survive a reload.';
   render();
 }

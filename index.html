@@ -24,6 +24,7 @@ TYPE   Barlow Condensed for numbers and titles, Barlow for text
 --mute:light-dark(#5b6b69,#9db0ad);--line:light-dark(#d5dcda,#2a3a38);--ok:light-dark(#1d7a4c,#5fd39b);--bad:light-dark(#b3261e,#ff8a80)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Barlow,system-ui,-apple-system,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -75,7 +76,62 @@ main{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px;
 .speaking .dot{background:#7fe0c2}
 @keyframes pulse{50%{transform:scale(1.6);opacity:.5}}
 @media (prefers-reduced-motion:reduce){.listening .dot{animation:none}}
-.controls{display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;align-items:center}
+.controls{display:grid;gap:10px 12px;align-items:center;grid-template-columns:minmax(0,1fr);grid-template-areas:"typed" "small" "dock"}
+.dock{grid-area:dock;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);grid-template-areas:"no mic yes";gap:12px;align-items:center}
+.controls .typed{grid-area:typed}.controls .small-row{grid-area:small}.dock .no,.saw-ctl .no{grid-area:no}.dock .yes,.saw-ctl .yes{grid-area:yes}.micwrap{grid-area:mic;text-align:center}
+.dock>.no,.dock>.yes,.saw-ctl>button{min-height:72px;border-radius:14px;border:0;font:700 26px/1 "Barlow Condensed",sans-serif}
+.dock>.no:disabled,.dock>.yes:disabled{opacity:.35}
+.tabs{display:flex;background:#00000033;border-radius:12px;padding:3px;gap:3px}
+.tabs button{min-height:40px;padding:0 16px;border:0;border-radius:9px;background:transparent;color:#fff;font-weight:700}
+.tabs button[aria-selected=true]{background:var(--tape);color:var(--tapeInk)}
+.saw{max-width:760px;margin:0 auto;padding:16px max(16px,env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));display:flex;flex-direction:column;gap:12px}
+.saw[hidden]{display:none}
+.saw-top{display:flex;justify-content:space-between;align-items:center;gap:10px;font-weight:600;color:var(--mute)}
+.saw-top .chip{background:var(--teal);color:#fff;font-size:20px;min-height:36px;padding:0 14px;border-radius:18px}
+.saw-piece{font:700 clamp(30px,8vw,44px)/1.05 "Barlow Condensed",sans-serif}
+.saw-len{font:700 clamp(110px,34vw,220px)/.9 "Barlow Condensed",sans-serif;letter-spacing:-.02em;color:var(--ink)}
+.saw-len.done{color:var(--ok);text-decoration:line-through;text-decoration-thickness:6px}
+.saw-note{font-size:19px;font-weight:600;color:var(--mute)}
+.saw .status{color:var(--ink)}.saw .heard{background:var(--paper);border:1px solid var(--line)}
+.saw-ctl{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);grid-template-areas:"no mic yes";gap:12px;align-items:center}
+.saw .ghost{border-color:var(--line);color:var(--ink)}
+.saw .listening .dot{background:#c79f00}
+.saw .yes{background:var(--teal);color:#fff}.saw .no{background:var(--paper);color:var(--ink);border:1px solid var(--line)!important}
+.saw-help{font-size:15px;color:var(--mute)}
+.cutlist{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:4px}
+.cutlist li button{width:100%;min-height:48px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;text-align:left;padding:6px 12px;border-radius:10px;border:1px solid var(--line);background:var(--paper)}
+.cutlist li button b{font:700 22px "Barlow Condensed",sans-serif}
+.cutlist li.cut button{opacity:.5}.cutlist li.cut b{text-decoration:line-through}
+.cutlist li.cur button{border:2px solid var(--tape);box-shadow:inset 6px 0 0 var(--tape)}
+.cutlist li.miss button{color:var(--mute);font-style:italic}
+.cutlist h4{margin:10px 0 2px;font:700 18px "Barlow Condensed",sans-serif}
+.start{position:fixed;inset:0;z-index:50;background:#183b3bf2;display:grid;place-items:center;padding:24px}
+.start[hidden]{display:none}
+.start{align-content:center;gap:18px}.start .notnow{min-height:48px;padding:0 24px;border:1px solid #ffffff66;border-radius:12px;font-weight:600}
+.start button{border:0;background:transparent;color:#fff;display:grid;justify-items:center;gap:14px;font-size:18px}
+.start .mic-ic{width:180px;height:180px;border-radius:50%;background:var(--tape);color:var(--tapeInk);display:grid;place-items:center}
+.start .mic-ic svg{width:80px;height:80px}
+.start b{font:700 40px "Barlow Condensed",sans-serif}
+@media(max-width:600px){
+  header{gap:8px;padding-bottom:8px}.brand{display:none}
+  .tabs{flex:1}.tabs button{flex:1;min-height:44px;font-size:17px}
+  .survey-btn{margin-left:0;padding:0 10px;max-width:42vw}
+  .openings{padding-bottom:10px}.openings button{min-height:40px}
+  main{padding:10px 10px calc(150px + env(safe-area-inset-bottom));gap:12px}
+  .now{border-radius:16px;padding:14px;gap:10px}
+  .mode button{min-height:38px}.mode button small{display:none}
+  .pills{gap:5px}.pill{min-height:46px}
+  .field-name{font-size:30px}.big{font-size:clamp(76px,24vw,110px)}
+  .sub,.heard{font-size:15px}.status{font-size:16px}.heard{min-height:40px;padding:8px 10px}
+  .small-row{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.small-row button{flex:none}
+  .dock,.saw-ctl{position:fixed;left:0;right:0;bottom:0;z-index:15;padding:10px 12px calc(10px + env(safe-area-inset-bottom));box-shadow:0 -6px 20px #0003}
+  .dock{background:var(--teal)}
+  .toast{bottom:calc(150px + env(safe-area-inset-bottom))}
+  .saw-ctl{background:var(--bg);border-top:1px solid var(--line)}
+  .saw{padding-bottom:calc(160px + env(safe-area-inset-bottom))}
+  .mic{width:100px;height:100px}.mic svg{width:46px;height:46px}
+  .dock>.no,.dock>.yes,.saw-ctl>button{min-height:68px;font-size:24px}
+}
 .mic{width:132px;height:132px;border-radius:50%;border:0;background:var(--tape);color:var(--tapeInk);display:grid;place-items:center;box-shadow:0 6px 0 #b38f00,0 10px 24px #0005;touch-action:manipulation}
 .mic:active{transform:translateY(3px);box-shadow:0 3px 0 #b38f00,0 6px 14px #0005}
 .mic svg{width:56px;height:56px}
@@ -164,6 +220,7 @@ main{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px;
 <body>
 <header>
   <div class="brand">Measure <b>—</b> Site book</div>
+  <div class="tabs" role="tablist"><button id="tabMeasure" role="tab" aria-selected="true">Measure</button><button id="tabCut" role="tab" aria-selected="false">Cut</button></div>
   <button class="survey-btn" id="surveyBtn" aria-haspopup="dialog"><span id="surveyName">Survey</span>
     <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
 </header>
@@ -183,19 +240,20 @@ main{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px;
     <div class="heard" id="heard" aria-live="polite"><span class="empty-note" style="color:#ffffffaa">What I hear shows here.</span></div>
     <div class="err" id="err" role="alert" hidden><span id="errText"></span><button id="errClose" aria-label="Dismiss">Close</button></div>
     <div class="controls">
-      <div style="text-align:center">
+      <form class="typed" id="typedForm" autocomplete="off">
+        <input id="typed" inputmode="decimal" enterkeyhint="done" placeholder="Type mm" aria-label="Type the measurement in millimetres">
+        <button type="submit">Check</button>
+      </form>
+      <div class="small-row"><button class="ghost" id="repeatBtn">Say again</button><button class="ghost" id="backBtn">Back</button><button class="ghost" id="skipBtn">Skip</button><button class="ghost" id="nextWinBtn">Next window</button><button class="ghost" id="cutItBtn">Cut it</button></div>
+      <div class="dock">
+      <button class="no" id="noBtn" disabled>No</button>
+      <div class="micwrap">
         <button class="mic" id="mic" aria-pressed="false" aria-label="Start listening">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4M8.5 21h7" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
         </button>
         <span class="mic-label" id="micLabel">Tap to speak</span>
       </div>
-      <div class="answer">
-        <div class="yn"><button class="yes" id="yesBtn" disabled>Yes, save</button><button class="no" id="noBtn" disabled>No</button></div>
-        <form class="typed" id="typedForm" autocomplete="off">
-          <input id="typed" inputmode="decimal" enterkeyhint="done" placeholder="Type mm" aria-label="Type the measurement in millimetres">
-          <button type="submit">Check</button>
-        </form>
-        <div class="small-row"><button class="ghost" id="repeatBtn">Say again</button><button class="ghost" id="backBtn">Back</button><button class="ghost" id="skipBtn">Skip</button></div>
+      <button class="yes" id="yesBtn" disabled>Yes, save</button>
       </div>
     </div>
     <div class="queue" id="queue"></div>
@@ -218,6 +276,25 @@ main{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px;
     </div>
   </section>
 </main>
+
+<section class="saw" id="saw" hidden aria-label="Saw mode">
+  <div class="saw-top"><span class="chip" id="sawWin">—</span><span id="sawProg"></span></div>
+  <div class="saw-piece" id="sawPiece">Staff bead</div>
+  <div class="saw-len num" id="sawLen">—</div>
+  <div class="saw-note" id="sawNote">Mitre both ends · long point</div>
+  <div class="status" id="sawStatus" aria-live="polite"><span class="dot"></span><span id="sawStatusText">Tap the mic, then say again, next, back or a piece</span></div>
+  <div class="heard" id="sawHeard"></div>
+  <div class="saw-ctl">
+    <button class="no" id="sawBack">Back</button>
+    <div class="micwrap"><button class="mic" id="sawMic" aria-pressed="false" aria-label="Start listening"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4M8.5 21h7" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg></button><span class="mic-label" id="sawMicLabel">Tap to speak</span></div>
+    <button class="yes" id="sawCut">Cut · next</button>
+  </div>
+  <div class="small-row"><button class="ghost" id="sawAgain">Again</button><button class="ghost" id="sawSkip">Skip</button><button class="ghost" id="sawMeasure">Measure</button></div>
+  <div class="saw-help">Say: <b>again</b> · <b>next</b> · <b>back</b> · <b>what's left</b> · <b>which window</b> · <b>kitchen top</b> · <b>right one</b></div>
+  <ol class="cutlist" id="cutList"></ol>
+</section>
+
+<div class="start" id="start" hidden><button id="startBtn"><span class="mic-ic"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4M8.5 21h7" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg></span><b id="startTitle">Tap to start</b><small>The phone needs one tap before it can listen.</small></button><button class="notnow" id="notNow">Not now</button></div>
 
 <div class="scrim" id="scrim" hidden>
   <div class="drawer" role="dialog" aria-modal="true" aria-labelledby="dTitle">
@@ -251,6 +328,10 @@ main{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px;
       <label class="btn" style="display:inline-flex;align-items:center">Restore backup<input type="file" id="impFile" accept="application/json,.json" hidden></label>
     </div>
     <p class="note">Surveys are kept on this iPad in this browser. Download a backup at the end of each job. Restoring adds surveys; it never overwrites one you have.</p>
+
+    <h3>Hey Siri</h3>
+    <p class="note" style="color:var(--ink)">In the <b>Shortcuts</b> app: tap <b>+</b> › <b>Add Action</b> › <b>Open URLs</b>, paste the link below, then name the shortcut <b>Start measuring</b>. Make a second one named <b>Start cutting</b>. Open both in <b>Safari</b> so the data stays in one place.</p>
+    <div class="form"><label>Start measuring<input readonly id="linkMeasure"></label><label>Start cutting<input readonly id="linkCut"></label></div>
 
     <h3>Voice</h3>
     <div class="form">

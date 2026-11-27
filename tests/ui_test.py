@@ -108,9 +108,9 @@ with sync_playwright() as p:
     pg.wait_for_timeout(200)
     check(saved('aW') == 0 and saved('aH') == 5, 'allowances saved')
     check(pg.text_content('#wsValue').replace('mm', '').strip() == '1198 × 2090', 'workshop size: ' + pg.text_content('#wsValue'))
-    check('All measurements saved' in (last_spoken() or ''), 'announces finished opening')
-    pg.wait_for_timeout(400)
-    check(st()['phase'] == 'idle', 'stops listening when opening complete')
+    check(until(lambda: 'done' in (last_spoken() or '') and 'next window' in last_spoken()), 'announces finished window and offers cut / next window')
+    check(until(lambda: st()['phase'] == 'listening-value'), 'keeps listening for "cut it" or "next window"')
+    pg.click('#mic'); until(lambda: st()['phase'] == 'idle')
     pg.screenshot(path='/home/claude/measure/shots/landscape-done.png')
 
     # 5 correction keeps old saved value until confirmed

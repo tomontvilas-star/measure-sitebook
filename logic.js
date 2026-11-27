@@ -331,6 +331,80 @@
     return { intent: 'unclear' };
   }
 
+
+  /* ---------- measuring commands: next window, cut it, call it kitchen ---------- */
+  function parseMeasureCommand(text) {
+    const s = normalize(text);
+    const name = s.match(/^(?:ok |so )?(?:call it|name it|name|this is|its the|room is|room|rename it|rename to|rename)\s+(.+)$/);
+    if (name && /[a-z]{2}/.test(name[1])) return { cmd: 'name', name: tidyName(name[1]) };
+    if (/\b(next|new|another) (window|door|one|opening)\b/.test(s)) return { cmd: 'nextWindow' };
+    if (/\b(cut it|start cutting|cutting|go cut|saw mode|lets cut|cut list)\b/.test(s)) return { cmd: 'cut' };
+    return null;
+  }
+  function tidyName(raw) {
+    const t = String(raw).replace(/\b(window|please)\b$/g, '').trim();
+    return t.split(' ').filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ').slice(0, 40) || 'Window';
+  }
+
+  /* ---------- staff bead cut list (top = top width, sides = heights, exact, mitred) ---------- */
+  const PIECES = [
+    { piece: 'left', label: 'Left staff bead', from: 'hL' },
+    { piece: 'right', label: 'Right staff bead', from: 'hR' },
+    { piece: 'top', label: 'Top staff bead', from: 'wTop' }
+  ];
+  function cutList(openings) {
+    const out = [];
+    openings.forEach((o, oi) => {
+      if (o.context === 'leaf') return; // door leaves get no staff beads
+      PIECES.forEach((p) => {
+        const len = confirmedValue(o.values, p.from);
+        out.push({ key: o.id + ':' + p.piece, openingId: o.id, openingIndex: oi, windowLabel: o.label, piece: p.piece, label: p.label, length: len, cut: !!(o.cuts && o.cuts[p.piece]) });
+      });
+    });
+    return out;
+  }
+
+  /* ---------- saw mode phrases ---------- */
+  const SAW_PIECE = [['top', /\b(top|head|header|tap|tops)\b/], ['left', /\b(left|lift|laft)\b/], ['right', /\b(right|write|rite)\b/], ['side', /\b(side|sides)\b/]];
+  function parseSaw(text, windows) {
+    const s = normalize(text);
+    if (!s) return { cmd: 'none' };
+    if (/\b(whats left|what is left|how many|remaining|how much left|whats remaining|how many left)\b/.test(s)) return { cmd: 'left' };
+    if (/\b(which window|what window|where am i|which one is this|which door)\b/.test(s)) return { cmd: 'which' };
+    if (/\b(measure|measuring|start measuring)\b/.test(s)) return { cmd: 'measure' };
+    if (/\b(next|another) (window|door)\b/.test(s)) return { cmd: 'nextWindow' };
+    // asking for a piece, maybe of a named window
+    let piece = null;
+    for (const [p, re] of SAW_PIECE) if (re.test(s)) { piece = p; break; }
+    let win = null;
+    const num = s.match(/\b(?:window|door|number|w)\s*(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b/);
+    if (num) {
+      const n = /^\d+$/.test(num[1]) ? Number(num[1]) : UNITS[num[1]] || TEENS[num[1]];
+      const byLabel = (windows || []).find((w) => normalize(w.label).replace(/\s/g, '') === 'w' + n);
+      win = byLabel ? byLabel.index : n - 1;
+    } else if (windows) {
+      let best = null, bestScore = 0;
+      windows.forEach((w) => {
+        const words = normalize(w.label).split(' ').filter((x) => x && !['window', 'door', 'the', 'room'].includes(x));
+        if (!words.length) return;
+        const hit = words.filter((x) => new RegExp('\\b' + x + '\\b').test(s)).length;
+        const score = hit / words.length;
+        if (hit && score > bestScore) { best = w.index; bestScore = score; }
+      });
+      if (best !== null && bestScore >= 0.5) win = best;
+    }
+    if (piece || win !== null) return { cmd: 'piece', piece, window: win };
+    if (/\b(back|undo|previous|go back|mistake|wrong)\b/.test(s)) return { cmd: 'back' };
+    if (/\b(skip|later|pass)\b/.test(s)) return { cmd: 'skip' };
+    if (/\b(stop|pause|wait|quiet|enough|finish)\b/.test(s)) return { cmd: 'stop' };
+    if (/\b(again|repeat|what|pardon|say again|sorry|come again|how long|length)\b/.test(s)) return { cmd: 'repeat' };
+    if (/\b(cut|done|next|ok|okay|yes|yeah|yep|got it|finished|good|grand|taip|right)\b/.test(s)) return { cmd: 'cut' };
+    return { cmd: 'none' };
+  }
+  function sawSpeech(item) {
+    return `${item.windowLabel}, ${item.label.toLowerCase()}, ${sayNumber(item.length)}, mitre both ends.`;
+  }
+
   /* ---------- formatting & read-back ---------- */
   function fmt(v) {
     if (v === null || v === undefined || !isFinite(v)) return '—';
@@ -418,7 +492,7 @@
     return { ok: clean.length > 0, surveys: clean, errors };
   }
 
-  const api = { FIELDS, FIELD, MODES, keysFor, WIDTHS, HEIGHTS, CONTEXTS, normalize, parseNumbers, parseUtterance, parseConfirm, readback, fmt, sayNumber, unusual, workshop, nextUnconfirmed, confirmValue, confirmedValue, validateBackup };
+  const api = { FIELDS, FIELD, MODES, keysFor, parseMeasureCommand, cutList, parseSaw, sawSpeech, PIECES, WIDTHS, HEIGHTS, CONTEXTS, normalize, parseNumbers, parseUtterance, parseConfirm, readback, fmt, sayNumber, unusual, workshop, nextUnconfirmed, confirmValue, confirmedValue, validateBackup };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MeasureLogic = api;
 })(typeof self !== 'undefined' ? self : this);

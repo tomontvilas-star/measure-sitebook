@@ -210,3 +210,48 @@ test('full mode: bare "width" only fills the width you are on', () => {
 test('read-back with note', () => {
   assert.equal(L.readback('aW', 10, 'same as last'), 'Width allowance, 10 millimetres, same as last. Correct?');
 });
+
+test('measuring commands', () => {
+  assert.deepEqual(L.parseMeasureCommand('next window'), { cmd: 'nextWindow' });
+  assert.deepEqual(L.parseMeasureCommand('new door'), { cmd: 'nextWindow' });
+  assert.deepEqual(L.parseMeasureCommand('cut it'), { cmd: 'cut' });
+  assert.deepEqual(L.parseMeasureCommand('start cutting'), { cmd: 'cut' });
+  assert.deepEqual(L.parseMeasureCommand('call it kitchen'), { cmd: 'name', name: 'Kitchen' });
+  assert.deepEqual(L.parseMeasureCommand('this is front bedroom 2'), { cmd: 'name', name: 'Front Bedroom 2' });
+  assert.equal(L.parseMeasureCommand('1200'), null);
+  assert.equal(L.parseMeasureCommand('left 2100'), null);
+});
+
+test('cut list: top = top width, sides = heights, exact', () => {
+  const ops = [
+    { id: 'a', label: 'Kitchen', context: 'opening', values: conf({ hL: 2100, hR: 2102, wTop: 1196, wBot: 1198 }), cuts: { left: 1 } },
+    { id: 'b', label: 'Bathroom', context: 'opening', values: conf({ hL: 900 }) },
+    { id: 'c', label: 'Door', context: 'leaf', values: conf({ hL: 2000, hR: 2000, wTop: 800 }) }
+  ];
+  const c = L.cutList(ops);
+  assert.deepEqual(c.map((x) => [x.windowLabel, x.piece, x.length, x.cut]), [
+    ['Kitchen', 'left', 2100, true], ['Kitchen', 'right', 2102, false], ['Kitchen', 'top', 1196, false],
+    ['Bathroom', 'left', 900, false], ['Bathroom', 'right', null, false], ['Bathroom', 'top', null, false]
+  ]);
+  assert.equal(L.sawSpeech(c[2]), 'Kitchen, top staff bead, 1196, mitre both ends.');
+});
+
+test('saw phrases', () => {
+  const w = [{ label: 'Kitchen', index: 0 }, { label: 'Front Bedroom', index: 1 }, { label: 'W3', index: 2 }];
+  const p = (t) => L.parseSaw(t, w);
+  for (const t of ['again', 'repeat', 'what?', 'say again', 'how long']) assert.equal(p(t).cmd, 'repeat', t);
+  for (const t of ['cut', 'done', 'next', 'ok', 'got it', 'yes']) assert.equal(p(t).cmd, 'cut', t);
+  for (const t of ['back', 'undo', 'go back']) assert.equal(p(t).cmd, 'back', t);
+  assert.equal(p("what's left").cmd, 'left');
+  assert.equal(p('how many left').cmd, 'left');
+  assert.equal(p('which window').cmd, 'which');
+  assert.deepEqual(p('top bead'), { cmd: 'piece', piece: 'top', window: null });
+  assert.deepEqual(p('right one'), { cmd: 'piece', piece: 'right', window: null });
+  assert.deepEqual(p('kitchen top'), { cmd: 'piece', piece: 'top', window: 0 });
+  assert.deepEqual(p('bedroom left one'), { cmd: 'piece', piece: 'left', window: 1 });
+  assert.deepEqual(p('window 3 head'), { cmd: 'piece', piece: 'top', window: 2 });
+  assert.deepEqual(p('window two'), { cmd: 'piece', piece: null, window: 1 });
+  assert.equal(p('next window').cmd, 'nextWindow');
+  assert.equal(p('stop').cmd, 'stop');
+  assert.equal(p('blah blah').cmd, 'none');
+});

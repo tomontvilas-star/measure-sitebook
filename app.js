@@ -217,7 +217,7 @@
       ? (S.cloudDown ? 'Cloud voice: paused (' + (S.error || 'problem') + ')' : 'Cloud voice: connected. Free daily allowance — if it runs out, nothing is charged; the app switches to the phone.')
       : 'Cloud voice: not connected. On your PC, scan the QR code with the iPhone camera.';
     $('setEngine').value = db.settings.engine === 'phone' ? 'phone' : 'cloud';
-    $('setEngine').disabled = !speechKey; $('testCloud').disabled = !speechKey; $('unlinkCloud').disabled = !speechKey;
+    $('setEngine').disabled = !speechKey; $('unlinkCloud').hidden = !speechKey;
     const base = location.origin + location.pathname;
     $('linkMeasure').value = base + '#measure'; $('linkCut').value = base + '#cut';
     const vs = englishVoices();
@@ -1163,11 +1163,16 @@
   $('setLang').addEventListener('change', () => { change(() => { db.settings.lang = $('setLang').value; }); pickVoice(); });
   $('setRate').addEventListener('change', () => { change(() => { db.settings.rate = Number($('setRate').value); }); });
   $('setVoiceName').addEventListener('change', () => { change(() => { db.settings.voiceURI = $('setVoiceName').value; }); pickVoice(); });
-  $('testVoice').addEventListener('click', () => { unlockAudio(); pickVoice(); speak('Top width, 1200 millimetres. Correct?').then(() => { S.phase = S.queue.length ? 'confirm' : 'idle'; render(); }); });
+  $('testVoice').addEventListener('click', () => {
+    unlockAudio(); pickVoice();
+    if (IOS && !cloudOn() && !db.settings.iosSpeak) { $('voiceTip').textContent = 'The iPhone’s own voice is off because on iOS 18 it stops the mic hearing you. Connect the cloud voice (scan the QR code) to hear read-backs.'; return; }
+    speak('Top width, 1200 millimetres. Correct?').then(() => { S.phase = S.queue.length ? 'confirm' : 'idle'; render(); });
+  });
   $('setEngine').addEventListener('change', () => { change(() => { db.settings.engine = $('setEngine').value; }); S.cloudDown = false; fillDrawer(); render(); });
   $('testCloud').addEventListener('click', () => {
-    unlockAudio(); S.cloudDown = false;
-    cloudSpeak('Top width, 1200 millimetres. Correct?').then(() => toast('Cloud voice works')).catch((e) => { S.error = 'Cloud voice test failed: ' + (e.code === 401 ? 'key not accepted' : e.code === 0 ? 'no signal' : e.message); render(); });
+    if (!speechKey) { S.error = 'Cloud voice is not connected on this phone yet. On your PC, scan the QR code with the iPhone camera, then try again.'; $('cloudInfo').textContent = S.error; render(); return; }
+    unlockAudio(); S.cloudDown = false; $('cloudInfo').textContent = 'Testing cloud voice…';
+    cloudSpeak('Top width, 1200 millimetres. Correct?').then(() => { toast('Cloud voice works'); $('cloudInfo').textContent = 'Cloud voice: connected and working.'; }).catch((e) => { const m = 'Cloud voice test failed: ' + (e.code === 401 ? 'key not accepted — scan the newest QR code again' : e.code === 0 ? 'no signal' : e.message); S.error = m; $('cloudInfo').textContent = m; render(); });
   });
   $('unlinkCloud').addEventListener('click', async () => {
     if (!(await ask('Disconnect the cloud voice on this phone? You can reconnect by scanning the QR code again.'))) return;

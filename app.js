@@ -582,6 +582,32 @@
         stopLater(r, 7000);
       }, AFTER_SPEECH_MS));
     }
+    if (n === 4) {
+      // keep a live microphone stream open the whole time, so iOS keeps the mic route while speaking
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { log('no getUserMedia'); return; }
+      navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+        log('mic stream held on');
+        say('Top width, 1200 millimetres. Correct?').then(() => setTimeout(() => {
+          const r = mk(false); log('mic start (after speaking, stream held) — say YES');
+          try { r.start(); } catch (e) { log('start threw ' + e.message); }
+          setTimeout(() => { try { r.stop(); } catch (e) { /* */ } stream.getTracks().forEach((t) => t.stop()); log('(test stops mic + stream)'); }, 7000);
+        }, AFTER_SPEECH_MS));
+      }).catch((e) => log('mic stream refused: ' + e.name));
+    }
+    if (n === 5) {
+      // ordinary sound instead of the speaking voice: does any sound break the mic, or only speech?
+      try {
+        const ac = new (window.AudioContext || window.webkitAudioContext)();
+        const o = ac.createOscillator(), g = ac.createGain();
+        o.frequency.value = 880; g.gain.value = 0.25; o.connect(g); g.connect(ac.destination);
+        o.start(); log('beep'); o.stop(ac.currentTime + 0.35);
+        o.onended = () => setTimeout(() => {
+          const r = mk(false); log('mic start (after beep, no tap) — say YES');
+          try { r.start(); } catch (e) { log('start threw ' + e.message); }
+          stopLater(r, 7000); setTimeout(() => ac.close(), 8000);
+        }, 300);
+      } catch (e) { log('beep failed ' + e.message); }
+    }
     if (n === 3) {
       const r = mk(true); log('mic start continuous (from tap)');
       try { r.start(); } catch (e) { log('start threw ' + e.message); }
@@ -849,7 +875,7 @@
 
   /* ---------------- events ---------------- */
   $('mic').addEventListener('click', micTap);
-  [1, 2, 3].forEach((n) => $('vt' + n).addEventListener('click', () => voiceTest(n)));
+  [1, 2, 3, 4, 5].forEach((n) => $('vt' + n).addEventListener('click', () => voiceTest(n)));
   $('sawMic').addEventListener('click', sawMicTap);
   $('sawCut').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); hush(); sawCutNext(); });
   $('sawBack').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); hush(); sawBack(); });

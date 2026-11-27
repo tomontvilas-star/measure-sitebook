@@ -1,6 +1,6 @@
 // Measure — Site book speech service (Cloudflare Workers AI, Free plan).
 // POST /stt  body: audio (webm/mp4/wav)  -> { text }
-// POST /tts  body: { text }              -> audio/mpeg
+// POST /tts  body: { text, voice? }      -> audio/mpeg  (Deepgram Aura-1, default voice 'angus')
 // Every request needs header  X-Speech-Key: <SPEECH_KEY secret>  and comes from the app's own origin.
 // On the Free plan, when the daily free allowance is used up Cloudflare refuses the call — nothing is charged.
 
@@ -67,11 +67,15 @@ export default {
         const body = await request.json().catch(() => ({}));
         const text = String(body.text || '').slice(0, MAX_TTS_CHARS).trim();
         if (!text) return json({ error: 'empty' }, 400, okOrigin);
-        const out = await env.AI.run('@cf/myshell-ai/melotts', { prompt: text, lang: 'en' });
-        const b64 = out && (out.audio || out);
-        if (typeof b64 !== 'string') return json({ error: 'tts_format' }, 502, okOrigin);
-        const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-        return new Response(raw, { status: 200, headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', ...cors(okOrigin) } });
+        const VOICES = ['angus', 'helios', 'athena', 'stella', 'asteria', 'orion', 'arcas', 'perseus', 'luna', 'hera', 'zeus', 'orpheus'];
+        const speaker = VOICES.includes(body.voice) ? body.voice : 'angus';   // angus = Irish English
+        const out = await env.AI.run('@cf/deepgram/aura-1', { text, speaker, encoding: 'mp3' });
+        let audio = out;
+        if (out && typeof out === 'object' && !(out instanceof ReadableStream) && out.audio) {
+          audio = typeof out.audio === 'string' ? Uint8Array.from(atob(out.audio), (c) => c.charCodeAt(0)) : out.audio;
+        }
+        if (!audio) return json({ error: 'tts_format' }, 502, okOrigin);
+        return new Response(audio, { status: 200, headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', ...cors(okOrigin) } });
       }
       return json({ error: 'not_found' }, 404, okOrigin);
     } catch (e) {

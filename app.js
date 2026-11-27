@@ -111,21 +111,32 @@
     new Int16Array(buf, 44).set(pcm);
     return new Blob([buf], { type: 'audio/wav' });
   }
-  async function cloudSpeak(text) {
+  // Speak in small reusable pieces ("Left height" | "2100" | "millimetres" | "Correct?"): the fixed words are
+  // fetched once and remembered, so each read-back only spends free allowance on the number.
+  const ttsParts = (text) => String(text).split(/,\s*|\.\s+(?=[A-Z])|\s+(?=millimetres)/).map((x) => x.trim()).filter(Boolean);
+  let speakSeq = 0;
+  async function clip(part) {
     const ctx = audioCtx();
-    let buf = ttsCache.get(text);
-    if (!buf) {
-      const res = await cloudFetch('/tts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) }, 10000);
-      const ab = await res.arrayBuffer();
-      buf = await new Promise((ok, bad) => ctx.decodeAudioData(ab, ok, bad));
-      if (ttsCache.size > 80) ttsCache.clear();
-      ttsCache.set(text, buf);
+    if (ttsCache.has(part)) return ttsCache.get(part);
+    const p = cloudFetch('/tts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: part, voice: db.settings.cloudVoice || 'angus' }) }, 10000)
+      .then((res) => res.arrayBuffer())
+      .then((ab) => new Promise((ok, bad) => ctx.decodeAudioData(ab, ok, bad)));
+    ttsCache.set(part, p);
+    p.catch(() => ttsCache.delete(part));
+    if (ttsCache.size > 200) ttsCache.delete(ttsCache.keys().next().value);
+    return p;
+  }
+  async function cloudSpeak(text) {
+    const ctx = audioCtx(), seq = ++speakSeq;
+    const bufs = await Promise.all(ttsParts(text).map(clip));
+    for (const buf of bufs) {
+      if (seq !== speakSeq) return;
+      await new Promise((res) => {
+        const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
+        playing = src; src.onended = () => { if (playing === src) playing = null; res(); };
+        src.start();
+      });
     }
-    await new Promise((res) => {
-      const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
-      playing = src; src.onended = () => { if (playing === src) playing = null; res(); };
-      src.start();
-    });
   }
   function cloudFail(err, purpose) {
     S.handsFree = false;
@@ -246,7 +257,8 @@
   }
   function hush() {
     try { window.speechSynthesis && speechSynthesis.cancel(); } catch (e) { /* ignore */ }
-    try { if (playing) { const p = playing; playing = null; p.onended = null; p.stop(); } } catch (e) { /* ignore */ }
+    speakSeq++;
+    try { if (playing) { const p = playing; playing = null; const done = p.onended; p.onended = null; p.stop(); if (done) done(); } } catch (e) { /* ignore */ }
   }
 
   /* ---------------- speech in ---------------- */
@@ -1155,7 +1167,7 @@
   $('setEngine').addEventListener('change', () => { change(() => { db.settings.engine = $('setEngine').value; }); S.cloudDown = false; fillDrawer(); render(); });
   $('testCloud').addEventListener('click', () => {
     unlockAudio(); S.cloudDown = false;
-    cloudSpeak('Top width, twelve hundred millimetres. Correct?').then(() => toast('Cloud voice works')).catch((e) => { S.error = 'Cloud voice test failed: ' + (e.code === 401 ? 'key not accepted' : e.code === 0 ? 'no signal' : e.message); render(); });
+    cloudSpeak('Top width, 1200 millimetres. Correct?').then(() => toast('Cloud voice works')).catch((e) => { S.error = 'Cloud voice test failed: ' + (e.code === 401 ? 'key not accepted' : e.code === 0 ? 'no signal' : e.message); render(); });
   });
   $('unlinkCloud').addEventListener('click', async () => {
     if (!(await ask('Disconnect the cloud voice on this phone? You can reconnect by scanning the QR code again.'))) return;

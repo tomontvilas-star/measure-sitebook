@@ -549,6 +549,47 @@
     $('cutList').innerHTML = html || '<li class="empty-note">No windows yet.</li>';
   }
 
+
+  /* ---------------- voice test: logs what the mic really does ---------------- */
+  function voiceTest(n) {
+    S.epoch++; abortEar(); hush(); S.handsFree = false; S.phase = 'idle';
+    const out = $('vtLog'), t0 = performance.now();
+    const lines = [`Test ${n} · ${IOS ? 'iOS' : 'not iOS'} · ${navigator.userAgent.replace(/^.*?\(([^)]*)\).*?(Version\/[\d.]+)?.*$/, '$1 $2')}`];
+    const log = (m) => { lines.push(`${String(Math.round(performance.now() - t0)).padStart(5)} ms  ${m}`); out.textContent = lines.join('\n'); };
+    if (!SR) { log('No speech recognition in this browser'); return; }
+    const mk = (continuous) => {
+      const r = new SR(); r.lang = db.settings.lang; r.interimResults = true; r.continuous = continuous; r.maxAlternatives = 3;
+      ['start', 'audiostart', 'soundstart', 'speechstart', 'speechend', 'soundend', 'audioend', 'nomatch'].forEach((e) => { r['on' + e] = () => log(e); });
+      r.onresult = (e) => { const res = e.results[e.results.length - 1]; log(`result${res.isFinal ? ' FINAL' : ''}: "${res[0].transcript}"`); };
+      r.onerror = (e) => log('ERROR ' + e.error + (e.message ? ' ' + e.message : ''));
+      r.onend = () => log('end');
+      return r;
+    };
+    const say = (text) => new Promise((res) => {
+      if (!window.speechSynthesis) { log('no speech output'); res(); return; }
+      const u = new SpeechSynthesisUtterance(text); u.lang = db.settings.lang; if (voice) u.voice = voice;
+      u.onstart = () => log('phone starts speaking'); u.onend = () => { log('phone stops speaking'); res(); };
+      u.onerror = (e) => { log('speak error ' + e.error); res(); };
+      speechSynthesis.speak(u); setTimeout(res, 6000);
+    });
+    const stopLater = (r, ms) => setTimeout(() => { try { r.stop(); log('(test stops mic)'); } catch (e) { /* */ } }, ms);
+    if (n === 1) { const r = mk(false); log('mic start (from tap) — say YES'); try { r.start(); } catch (e) { log('start threw ' + e.message); } stopLater(r, 7000); }
+    if (n === 2) {
+      unlockAudio();
+      say('Top width, 1200 millimetres. Correct?').then(() => setTimeout(() => {
+        const r = mk(false); log('mic start (after speaking, no tap) — say YES');
+        try { r.start(); } catch (e) { log('start threw ' + e.message); }
+        stopLater(r, 7000);
+      }, AFTER_SPEECH_MS));
+    }
+    if (n === 3) {
+      const r = mk(true); log('mic start continuous (from tap)');
+      try { r.start(); } catch (e) { log('start threw ' + e.message); }
+      setTimeout(() => say('Top width, 1200 millimetres. Correct? Say yes now.').then(() => log('— say YES now —')), 800);
+      stopLater(r, 12000);
+    }
+  }
+
   /* ---------------- user actions ---------------- */
   function micTap() {
     unlockAudio();
@@ -808,6 +849,7 @@
 
   /* ---------------- events ---------------- */
   $('mic').addEventListener('click', micTap);
+  [1, 2, 3].forEach((n) => $('vt' + n).addEventListener('click', () => voiceTest(n)));
   $('sawMic').addEventListener('click', sawMicTap);
   $('sawCut').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); hush(); sawCutNext(); });
   $('sawBack').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); hush(); sawBack(); });

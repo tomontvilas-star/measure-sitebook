@@ -58,6 +58,133 @@
   };
   window.__measure = { S, get db() { return db; }, Store };
 
+  /* ---------------- Cloudflare voice (Whisper in, MeloTTS out) ---------------- */
+  const CLOUD = 'https://measure-speech.tomontvilas.workers.dev';
+  const KEYK = 'measure.speechKey';          // kept apart from surveys: never in backups or PDFs
+  let speechKey = null;
+  try { speechKey = localStorage.getItem(KEYK); } catch (e) { /* ignore */ }
+  if (location.hash.startsWith('#key=')) {
+    speechKey = decodeURIComponent(location.hash.slice(5));
+    try { localStorage.setItem(KEYK, speechKey); } catch (e) { /* ignore */ }
+    history.replaceState(null, '', location.pathname);
+    S.cloudLinked = true;
+  }
+  const canHear = () => cloudOn() || (!!SR && !S.micBlocked);
+  const cloudOn = () => !!speechKey && db.settings.engine !== 'phone' && !S.cloudDown;
+  let ac = null, micStream = null, micSrc = null, playing = null;
+  const ttsCache = new Map();
+  function audioCtx() {
+    if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
+    if (ac.state === 'suspended') ac.resume();
+    return ac;
+  }
+  async function getMic() {
+    if (micStream && micStream.getAudioTracks().some((t) => t.readyState === 'live')) return micStream;
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    micSrc = audioCtx().createMediaStreamSource(micStream);
+    return micStream;
+  }
+  function cloudFetch(path, opts, ms) {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms || 15000);
+    return fetch(CLOUD + path, Object.assign({ signal: ctl.signal }, opts, { headers: Object.assign({ 'X-Speech-Key': speechKey }, opts.headers || {}) }))
+      .then(async (res) => {
+        clearTimeout(t);
+        if (!res.ok) { const j = await res.json().catch(() => ({})); const e = new Error(j.message || j.error || 'http ' + res.status); e.code = res.status; e.kind = j.error; throw e; }
+        return res;
+      }, (e) => { clearTimeout(t); const x = new Error('network'); x.code = 0; throw x; });
+  }
+  function encodeWav(chunks, inRate) {
+    const outRate = 16000, ratio = inRate / outRate;
+    let len = 0; chunks.forEach((c) => { len += c.length; });
+    const all = new Float32Array(len); let o = 0; chunks.forEach((c) => { all.set(c, o); o += c.length; });
+    const n = Math.floor(len / ratio), pcm = new Int16Array(n);
+    for (let i = 0; i < n; i++) {
+      const a = Math.floor(i * ratio), b = Math.min(len, Math.floor((i + 1) * ratio)); let sum = 0;
+      for (let j = a; j < b; j++) sum += all[j];
+      const v = Math.max(-1, Math.min(1, sum / Math.max(1, b - a))); pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+    }
+    const buf = new ArrayBuffer(44 + pcm.length * 2), d = new DataView(buf);
+    const w = (p, str) => { for (let i = 0; i < str.length; i++) d.setUint8(p + i, str.charCodeAt(i)); };
+    w(0, 'RIFF'); d.setUint32(4, 36 + pcm.length * 2, true); w(8, 'WAVE'); w(12, 'fmt '); d.setUint32(16, 16, true);
+    d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, outRate, true); d.setUint32(28, outRate * 2, true);
+    d.setUint16(32, 2, true); d.setUint16(34, 16, true); w(36, 'data'); d.setUint32(40, pcm.length * 2, true);
+    new Int16Array(buf, 44).set(pcm);
+    return new Blob([buf], { type: 'audio/wav' });
+  }
+  async function cloudSpeak(text) {
+    const ctx = audioCtx();
+    let buf = ttsCache.get(text);
+    if (!buf) {
+      const res = await cloudFetch('/tts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) }, 10000);
+      const ab = await res.arrayBuffer();
+      buf = await new Promise((ok, bad) => ctx.decodeAudioData(ab, ok, bad));
+      if (ttsCache.size > 80) ttsCache.clear();
+      ttsCache.set(text, buf);
+    }
+    await new Promise((res) => {
+      const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
+      playing = src; src.onended = () => { if (playing === src) playing = null; res(); };
+      src.start();
+    });
+  }
+  function cloudFail(err, purpose) {
+    S.handsFree = false;
+    if (err.code === 401 || err.code === 403) { S.cloudDown = true; S.error = 'Cloud voice key not accepted. On your PC, run the QR step again and scan it with the iPhone.'; }
+    else if (err.code === 429) { S.cloudDown = true; S.error = 'Today’s free cloud speech is used up (it resets at midnight). Nothing is charged. Using the phone’s own recognition for now — tap the mic.'; }
+    else if (err.code === 503) { S.cloudDown = true; S.error = 'Cloud voice is switched off on Cloudflare. Using the phone’s own recognition.'; }
+    else if (err.code === 0) S.error = 'No signal for the cloud voice. Tap the mic to try again, or type the number.';
+    else S.error = 'Cloud voice problem (' + err.message + '). Tap the mic to try again, or type.';
+    pause(purpose === 'saw' ? 'Stopped. Your place is kept.' : 'Your place is kept.');
+  }
+  function cloudListen(purpose, keepStatus) {
+    const tok = { purpose, epoch: S.epoch, cloud: true, done: false };
+    let node = null;
+    const cleanup = () => { try { micSrc && node && micSrc.disconnect(node); } catch (e) { /* */ } try { node && node.disconnect(); } catch (e) { /* */ } };
+    tok.rec = { abort() { tok.done = true; cleanup(); }, stop() { tok.forceEnd = true; } };
+    S.ear = tok;
+    const live = () => S.ear === tok && S.epoch === tok.epoch;
+    S.phase = purpose === 'confirm' ? 'listening-confirm' : purpose === 'saw' ? 'listening-saw' : purpose === 'name' ? 'listening-name' : 'listening-value';
+    if (!keepStatus) S.status = '';
+    render(); keepAwake();
+    getMic().then(() => {
+      if (!live()) return;
+      const ctx = audioCtx(), rate = ctx.sampleRate;
+      node = ctx.createScriptProcessor(4096, 1, 1);
+      const chunks = []; let started = false, lastLoud = 0, floor = null; const floorS = []; const t0 = performance.now();
+      const finish = async (hasSpeech) => {
+        if (tok.done) return; tok.done = true; cleanup();
+        if (!live()) return;
+        const after = (fn) => { S.ear = null; fn(); };
+        if (!hasSpeech) return after(() => (purpose === 'saw' ? sawMissed('') : missed(purpose === 'name' ? 'value' : purpose, '')));
+        S.phase = 'thinking'; render();
+        let text = '';
+        try { const res = await cloudFetch('/stt', { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: encodeWav(chunks, rate) }); text = ((await res.json()).text || '').trim(); }
+        catch (err) { if (live()) after(() => cloudFail(err, purpose)); return; }
+        if (!live()) return;
+        if (!text || /^(thank you|thanks for watching|you)\.?$/i.test(text)) return after(() => (purpose === 'saw' ? sawMissed('') : missed(purpose === 'name' ? 'value' : purpose, '')));
+        after(() => { S.heard = text; heardText(purpose, [text], 'voice'); });
+      };
+      node.onaudioprocess = (ev) => {
+        if (tok.done || !live()) return;
+        const d = ev.inputBuffer.getChannelData(0); let sum = 0;
+        for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
+        const rms = Math.sqrt(sum / d.length), now = performance.now();
+        if (floor === null) { floorS.push(rms); if (now - t0 > 350) floor = floorS.slice().sort((a, b) => a - b)[Math.floor(floorS.length / 2)]; }
+        const thr = Math.max(0.012, (floor || 0.004) * 3);
+        chunks.push(new Float32Array(d));
+        if (!started && chunks.length > 5) chunks.shift();               // keep ~0.4 s before you start talking
+        if (rms > thr) { if (!started) { started = true; S.heard = ''; renderHeard(true); } lastLoud = now; }
+        if (tok.forceEnd) return finish(started);
+        if (!started && now - t0 > (purpose === 'saw' ? 8000 : 9000)) return finish(false);
+        if (started && (now - lastLoud > 850 || now - t0 > 14000)) return finish(true);
+      };
+      micSrc.connect(node); node.connect(ctx.destination);
+    }).catch((e) => {
+      if (!live()) return; S.ear = null;
+      earError(e && e.name === 'NotAllowedError' ? 'not-allowed' : 'audio-capture');
+    });
+  }
+
   /* ---------------- speech out ---------------- */
   let voice = null;
   const NOVELTY = /\b(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|fred|junior|ralph|kathy|grandma|grandpa|eddy|flo|reed|rocko|sandy|shelley)\b/i;
@@ -75,6 +202,11 @@
     return speechSynthesis.getVoices().filter((v) => rankVoice(v) >= 0).sort((a, b) => rankVoice(b) - rankVoice(a) || a.name.localeCompare(b.name));
   }
   function pickVoice() {
+    $('cloudInfo').textContent = speechKey
+      ? (S.cloudDown ? 'Cloud voice: paused (' + (S.error || 'problem') + ')' : 'Cloud voice: connected. Free daily allowance — if it runs out, nothing is charged; the app switches to the phone.')
+      : 'Cloud voice: not connected. On your PC, scan the QR code with the iPhone camera.';
+    $('setEngine').value = db.settings.engine === 'phone' ? 'phone' : 'cloud';
+    $('setEngine').disabled = !speechKey; $('testCloud').disabled = !speechKey; $('unlinkCloud').disabled = !speechKey;
     const base = location.origin + location.pathname;
     $('linkMeasure').value = base + '#measure'; $('linkCut').value = base + '#cut';
     const vs = englishVoices();
@@ -83,11 +215,16 @@
   if (window.speechSynthesis) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
   let unlocked = false;
   function unlockAudio() {
+    if (speechKey) { try { audioCtx(); } catch (e) { /* ignore */ } }
     if (unlocked || !window.speechSynthesis) return;
     unlocked = true;
     try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) { /* ignore */ }
   }
   function speak(text) {
+    if (cloudOn() && db.settings.voice) {
+      S.phase = 'speaking'; render();
+      return cloudSpeak(text).catch(() => { S.status = text; }).then(() => new Promise((r) => setTimeout(r, 200)));
+    }
     return new Promise((resolve) => {
       // iOS 18: Safari's speaking voice breaks speech recognition for the rest of the page. Off unless chosen.
       if (IOS && !db.settings.iosSpeak && !window.__testSpeak) { setTimeout(resolve, 150); return; }
@@ -107,7 +244,10 @@
       speechSynthesis.speak(u);
     });
   }
-  function hush() { try { window.speechSynthesis && speechSynthesis.cancel(); } catch (e) { /* ignore */ } }
+  function hush() {
+    try { window.speechSynthesis && speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+    try { if (playing) { const p = playing; playing = null; p.onended = null; p.stop(); } } catch (e) { /* ignore */ }
+  }
 
   /* ---------------- speech in ---------------- */
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -120,7 +260,8 @@
   }
   function listen(purpose, keepStatus) {
     abortEar();
-    if (!SR || S.micBlocked) { S.handsFree = false; S.phase = S.queue.length ? 'confirm' : 'idle'; render(); return; }
+    if (cloudOn()) return cloudListen(purpose, keepStatus);
+    if (!canHear()) { S.handsFree = false; S.phase = S.queue.length ? 'confirm' : 'idle'; render(); return; }
     const tok = { purpose, epoch: S.epoch, rec: new SR(), alts: null, err: null };
     S.ear = tok;
     const r = tok.rec;
@@ -285,7 +426,7 @@
     await speak(L.readback(p.field, p.value, p.note));
     if (ep !== S.epoch || S.queue[0] !== p) return;
     S.phase = 'confirm';
-    if (S.handsFree && db.settings.auto && SR && !S.micBlocked) listen('confirm'); else render();
+    if (S.handsFree && db.settings.auto && canHear()) listen('confirm'); else render();
   }
 
   function handleConfirm(alts, via) {
@@ -354,7 +495,7 @@
       if (saved) await speak(op.label + ' done. Workshop size ' + L.sayNumber(w.width.value) + ' by ' + L.sayNumber(w.height.value) + '. Say cut it, or next window.');
       if (ep !== S.epoch) return;
       S.status = op.label + ' done. Say “cut it” or “next window”.';
-      if (S.handsFree && saved && SR && !S.micBlocked) { listen('value'); return; }
+      if (S.handsFree && saved && canHear()) { listen('value'); return; }
       S.handsFree = false; S.phase = 'idle'; render();
       return;
     }
@@ -430,12 +571,12 @@
     render();
     await speak((prefix || '') + L.sawSpeech(cur));
     if (ep !== S.epoch) return;
-    if (S.handsFree && SR && !S.micBlocked) listen('saw'); else { S.phase = 'idle'; render(); }
+    if (S.handsFree && canHear()) listen('saw'); else { S.phase = 'idle'; render(); }
   }
   function sawMicTap() {
     unlockAudio(); keepAwake();
     if (S.phase !== 'idle' && S.phase !== 'confirm') return pause('Stopped. Your place is kept.');
-    if (!SR || S.micBlocked) { sawSay(); return; }
+    if (!canHear()) { sawSay(); return; }
     S.error = ''; S.handsFree = true; S.misses = 0;
     if (!S.sawRead) return sawSay();
     listen('saw');
@@ -663,9 +804,8 @@
   /* ---------------- user actions ---------------- */
   function micTap() {
     unlockAudio();
-    if (S.phase.startsWith('listening') || S.phase === 'speaking') return pause('Stopped. Your place is kept.');
-    if (!SR) { S.error = 'Voice recognition is not available in this browser. Type the number, or use the microphone on the iPad keyboard.'; render(); return; }
-    if (S.micBlocked) { render(); return; }
+    if (S.phase.startsWith('listening') || S.phase === 'speaking' || S.phase === 'thinking') return pause('Stopped. Your place is kept.');
+    if (!canHear()) { if (!SR && !S.micBlocked) S.error = 'Voice recognition is not available in this browser. Type the number, or use the microphone on the keyboard.'; render(); return; }
     S.error = ''; S.handsFree = true; S.misses = 0; S.unclear = 0;
     if (S.queue.length) {                          // resume: ask the waiting value again
       if (S.phase === 'confirm' && !db.settings.auto) return askConfirm();
@@ -755,9 +895,10 @@
       'listening-value': 'Listening… say ' + label(S.field).toLowerCase(),
       'listening-confirm': 'Listening… say YES or NO now',
       'listening-name': 'Listening… room name?',
+      thinking: 'Checking what you said…',
       speaking: 'Reading back…',
       confirm: 'Correct? Say yes or no, or tap.',
-      idle: SR && !S.micBlocked ? 'Tap the mic and say the measurement' : 'Type the measurement'
+      idle: canHear() ? 'Tap the mic and say the measurement' : 'Type the measurement'
     }[S.phase];
     stT.textContent = S.status && (S.phase === 'idle' || S.phase === 'confirm' || S.phase.startsWith('listening')) ? S.status : phaseText;
     renderHeard(false);
@@ -767,8 +908,8 @@
     mic.setAttribute('aria-pressed', String(on));
     mic.setAttribute('aria-label', on ? 'Stop listening' : 'Start listening');
     keepAwakeIfNeeded(on);
-    mic.disabled = !SR || S.micBlocked;
-    $('micLabel').textContent = !SR || S.micBlocked ? 'Voice off' : on ? 'Tap to stop' : (S.queue.length ? 'Tap to answer' : 'Tap to speak');
+    mic.disabled = !canHear();
+    $('micLabel').textContent = !canHear() ? 'Voice off' : on ? 'Tap to stop' : (S.queue.length ? 'Tap to answer' : 'Tap to speak');
     $('yesBtn').disabled = !pend; $('noBtn').disabled = !pend;
     $('queue').textContent = S.queue.length > 1 ? 'Also to check: ' + S.queue.slice(1).map((q) => L.FIELD[q.field].short + ' ' + L.fmt(q.value)).join(' · ') : '';
 
@@ -1011,6 +1152,15 @@
   $('setRate').addEventListener('change', () => { change(() => { db.settings.rate = Number($('setRate').value); }); });
   $('setVoiceName').addEventListener('change', () => { change(() => { db.settings.voiceURI = $('setVoiceName').value; }); pickVoice(); });
   $('testVoice').addEventListener('click', () => { unlockAudio(); pickVoice(); speak('Top width, 1200 millimetres. Correct?').then(() => { S.phase = S.queue.length ? 'confirm' : 'idle'; render(); }); });
+  $('setEngine').addEventListener('change', () => { change(() => { db.settings.engine = $('setEngine').value; }); S.cloudDown = false; fillDrawer(); render(); });
+  $('testCloud').addEventListener('click', () => {
+    unlockAudio(); S.cloudDown = false;
+    cloudSpeak('Top width, twelve hundred millimetres. Correct?').then(() => toast('Cloud voice works')).catch((e) => { S.error = 'Cloud voice test failed: ' + (e.code === 401 ? 'key not accepted' : e.code === 0 ? 'no signal' : e.message); render(); });
+  });
+  $('unlinkCloud').addEventListener('click', async () => {
+    if (!(await ask('Disconnect the cloud voice on this phone? You can reconnect by scanning the QR code again.'))) return;
+    speechKey = null; try { localStorage.removeItem(KEYK); } catch (e) { /* ignore */ } fillDrawer(); render();
+  });
   $('setIosSpeak').addEventListener('change', () => { change(() => { db.settings.iosSpeak = $('setIosSpeak').checked; }); });
   $('setVoice').addEventListener('change', () => { change(() => { db.settings.voice = $('setVoice').checked; }); });
   $('setAuto').addEventListener('change', () => { change(() => { db.settings.auto = $('setAuto').checked; }); });
@@ -1023,6 +1173,7 @@
     $('startTitle').textContent = location.hash === '#cut' ? 'Tap to start cutting' : 'Tap to start measuring';
     $('start').hidden = false;
   }
+  if (S.cloudLinked) setTimeout(() => toast('Cloud voice connected'), 300);
   if (!storageOk) S.error = 'This browser is not keeping data (private browsing?). Measurements will not survive a reload.';
   render();
 }

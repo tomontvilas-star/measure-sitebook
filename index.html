@@ -340,6 +340,9 @@ main{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px;
 
     <h3>Voice</h3>
     <div class="form">
+      <p class="note" id="cloudInfo" style="color:var(--ink)"></p>
+      <label>Speech engine<select id="setEngine"><option value="cloud">Cloud (Cloudflare, free) — best for accents, voice read-back on iPhone</option><option value="phone">Phone only</option></select></label>
+      <div class="row"><button class="btn" id="testCloud">Test cloud voice</button><button class="btn danger" id="unlinkCloud">Disconnect cloud</button></div>
       <label>Recognition accent<select id="setLang"><option value="en-GB">English (UK)</option><option value="en-IE">English (Ireland)</option><option value="en-US">English (US)</option></select></label>
       <label>Read-back voice<select id="setVoiceName"></select></label>
       <div class="row"><button class="btn" id="testVoice">Test voice</button></div>

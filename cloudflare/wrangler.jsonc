@@ -1,0 +1,10 @@
+{
+  // Measure — Site book speech service. Free plan only.
+  // SPEECH_KEY is a secret set with `wrangler secret put SPEECH_KEY` — never stored here.
+  "name": "measure-speech",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "ai": { "binding": "AI" },
+  "vars": { "FREE_PLAN_CONFIRMED": "yes" }
+}

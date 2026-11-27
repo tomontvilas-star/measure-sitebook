@@ -39,7 +39,7 @@
     db = { version: 1, surveys: [s], settings: {}, current: { surveyId: s.id, openingId: s.openings[0].id } };
     storageOk = Store.save(db);
   }
-  db.settings = Object.assign({ lang: 'en-GB', rate: 1, voice: true, auto: true, mode: 'quick', voiceURI: '' }, db.settings || {});
+  db.settings = Object.assign({ lang: 'en-GB', rate: 1, voice: true, auto: true, mode: 'quick', voiceURI: '', iosSpeak: false }, db.settings || {});
   const modeOf = (o) => o.mode || (o.values.wMid || o.values.hC ? 'full' : 'quick');
   const keysOf = (o) => L.keysFor(modeOf(o));
 
@@ -89,6 +89,8 @@
   }
   function speak(text) {
     return new Promise((resolve) => {
+      // iOS 18: Safari's speaking voice breaks speech recognition for the rest of the page. Off unless chosen.
+      if (IOS && !db.settings.iosSpeak && !window.__testSpeak) { setTimeout(resolve, 150); return; }
       if (!db.settings.voice || !window.speechSynthesis) { resolve(); return; }
       try { speechSynthesis.cancel(); } catch (e) { /* ignore */ }
       const u = new SpeechSynthesisUtterance(text);
@@ -608,6 +610,17 @@
         }, 300);
       } catch (e) { log('beep failed ' + e.message); }
     }
+    if (n === 6) {
+      const r1 = mk(false); log('mic start (from tap) — say ONE THOUSAND');
+      try { r1.start(); } catch (e) { log('start threw ' + e.message); }
+      const prevEnd = r1.onend;
+      r1.onend = () => { prevEnd(); setTimeout(() => {
+        const r2 = mk(false); log('second mic start on its own (no tap, no sound) — say YES');
+        try { r2.start(); } catch (e) { log('start threw ' + e.message); }
+        stopLater(r2, 7000);
+      }, 300); };
+      stopLater(r1, 7000);
+    }
     if (n === 3) {
       const r = mk(true); log('mic start continuous (from tap)');
       try { r.start(); } catch (e) { log('start threw ' + e.message); }
@@ -809,7 +822,7 @@
     $('ctxNote').textContent = measured ? `Measured as ${L.CONTEXTS[op.context].label.toLowerCase()}. To measure the frame or leaf too, add a separate entry so the sizes never mix.` : L.CONTEXTS[op.context].note + '.';
     $('surveyList').innerHTML = db.surveys.slice().sort((a, b) => b.updatedAt - a.updatedAt).map((x) => `<li class="${x.id === s.id ? 'cur' : ''}"><span>${esc(x.name)}<br><small>${esc(x.address || '')} ${x.openings.length} openings · ${esc(new Date(x.updatedAt).toLocaleDateString('en-IE'))}</small></span><button class="btn" data-open="${esc(x.id)}">Open</button><button class="btn danger" data-del="${esc(x.id)}" aria-label="Delete ${esc(x.name)}">Delete</button></li>`).join('');
     $('svName').value = ''; $('svAddr').value = '';
-    $('setLang').value = db.settings.lang; $('setRate').value = db.settings.rate; $('setVoice').checked = db.settings.voice; $('setAuto').checked = db.settings.auto;
+    $('setLang').value = db.settings.lang; $('setRate').value = db.settings.rate; $('setVoice').checked = db.settings.voice; $('setAuto').checked = db.settings.auto; $('setIosSpeak').checked = !!db.settings.iosSpeak; $('iosRow').hidden = !IOS;
     const vs = englishVoices();
     $('setVoiceName').innerHTML = vs.length ? vs.map((v) => `<option value="${esc(v.voiceURI)}">${esc(v.name)} · ${esc(v.lang)}${quality(v) === 3 ? ' · Premium' : quality(v) === 2 ? ' · Enhanced' : ''}</option>`).join('') : '<option value="">Default voice</option>';
     if (voice) $('setVoiceName').value = voice.voiceURI;
@@ -875,7 +888,7 @@
 
   /* ---------------- events ---------------- */
   $('mic').addEventListener('click', micTap);
-  [1, 2, 3, 4, 5].forEach((n) => $('vt' + n).addEventListener('click', () => voiceTest(n)));
+  [1, 2, 3, 4, 5, 6].forEach((n) => $('vt' + n).addEventListener('click', () => voiceTest(n)));
   $('sawMic').addEventListener('click', sawMicTap);
   $('sawCut').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); hush(); sawCutNext(); });
   $('sawBack').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); hush(); sawBack(); });
@@ -967,6 +980,7 @@
   $('setRate').addEventListener('change', () => { change(() => { db.settings.rate = Number($('setRate').value); }); });
   $('setVoiceName').addEventListener('change', () => { change(() => { db.settings.voiceURI = $('setVoiceName').value; }); pickVoice(); });
   $('testVoice').addEventListener('click', () => { unlockAudio(); pickVoice(); speak('Top width, 1200 millimetres. Correct?').then(() => { S.phase = S.queue.length ? 'confirm' : 'idle'; render(); }); });
+  $('setIosSpeak').addEventListener('change', () => { change(() => { db.settings.iosSpeak = $('setIosSpeak').checked; }); });
   $('setVoice').addEventListener('change', () => { change(() => { db.settings.voice = $('setVoice').checked; }); });
   $('setAuto').addEventListener('change', () => { change(() => { db.settings.auto = $('setAuto').checked; }); });
   document.addEventListener('visibilitychange', () => {

@@ -12,7 +12,7 @@ def check(c, m):
 with sync_playwright() as p:
     b = p.chromium.launch()
     ctx = b.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True, user_agent='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1')
-    ctx.add_init_script(FAKE)
+    ctx.add_init_script(FAKE + ';window.__testSpeak=true;')
     pg = ctx.new_page(); errors = []
     pg.on('pageerror', lambda e: errors.append(str(e)))
     pg.goto(URL.replace('8765', '8766')); pg.wait_for_timeout(300)
@@ -111,6 +111,15 @@ with sync_playwright() as p:
     n = nrec(); pg.click('#mic'); fresh(n); say('yes')
     check(until(lambda: db('s.openings[1].values.hR && s.openings[1].values.hR.value') == 2101), 'tap mic then yes saves')
     pg.click('#mic'); until(lambda: ph() == 'idle')
+    # iPhone default: no speaking voice (it breaks the mic on iOS 18), flow still works
+    p3 = b.new_context(viewport={'width': 390, 'height': 844}, user_agent='Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1')
+    p3.add_init_script(FAKE); q = p3.new_page(); q.goto(URL.replace('8765', '8766')); q.wait_for_timeout(300)
+    q.click('#mic'); q.wait_for_timeout(100); q.evaluate("__say('2100')"); q.wait_for_timeout(500)
+    check(q.evaluate('__spoken.length') == 0 and q.evaluate('__measure.S.phase') == 'listening-confirm', 'iPhone: no spoken read-back, listens for yes straight away')
+    check('2100' in q.text_content('#bigValue'), 'iPhone: number shown big for checking')
+    q.evaluate("__say('yes')"); q.wait_for_timeout(400)
+    check(q.evaluate("__measure.db.surveys[0].openings[0].values.hL.value") == 2100, 'iPhone: yes saves without the voice')
+    p3.close()
     # Siri link opens Saw with a start button
     p2 = ctx.new_page(); p2.goto(URL.replace('8765', '8766') + '#cut'); p2.wait_for_timeout(300)
     check(p2.is_visible('#start') and 'cutting' in p2.text_content('#startTitle'), '#cut link shows Tap to start cutting')

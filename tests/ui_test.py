@@ -147,10 +147,12 @@ with sync_playwright() as p:
     check(saved('wTop') == 1201, 'Yes after fixing storage saves')
     hist = pg.evaluate("__measure.db.surveys[0].history.filter(h=>h.field==='wTop').map(h=>[h.value,h.prev])")
     check(hist[-1] == [1201, 1200], 'history keeps previous value: ' + str(hist))
-    # 9 missed speech keeps place
+    # 9 missed speech keeps place: listens again quietly (no talking), then pauses
     pg.click('[data-field=hL]'); pg.click('#mic'); wait_phase('listening-value')
+    spoken_n = pg.evaluate('__spoken.length')
     n0 = nrec(); pg.evaluate('__silence()')
-    check(fresh_listen(n0) and 'missed' in (last_spoken() or ''), 'one miss: says so and listens again')
+    check(fresh_listen(n0) and pg.evaluate('__spoken.length') == spoken_n, 'one miss: listens again without talking')
+    check('Didn’t hear' in pg.text_content('#statusText'), 'shows it did not hear: ' + pg.text_content('#statusText'))
     check(st()['field'] == 'hL', 'same field after a miss')
     n0 = nrec(); pg.evaluate('__silence()'); fresh_listen(n0)
     pg.evaluate('__silence()')

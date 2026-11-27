@@ -94,7 +94,11 @@
       const u = new SpeechSynthesisUtterance(text);
       u.lang = db.settings.lang; u.rate = db.settings.rate; if (voice) u.voice = voice;
       let done = false;
-      const fin = () => { if (done) return; done = true; clearTimeout(t); setTimeout(resolve, 280); };
+      const fin = () => {
+        if (done) return; done = true; clearTimeout(t);
+        if (IOS) { try { speechSynthesis.cancel(); } catch (e) { /* frees the audio for the mic */ } }
+        setTimeout(resolve, AFTER_SPEECH_MS);
+      };
       u.onend = fin; u.onerror = fin;
       const t = setTimeout(fin, 1800 + text.length * 85 / db.settings.rate); // Safari sometimes never fires onend
       S.phase = 'speaking'; render();
@@ -105,11 +109,14 @@
 
   /* ---------------- speech in ---------------- */
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  // iPhone/iPad: the mic is often deaf for a moment right after the phone has spoken.
+  const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const AFTER_SPEECH_MS = IOS ? 900 : 280;
   function abortEar() {
     const e = S.ear; S.ear = null;
     if (e) { clearTimeout(e.timer); try { e.rec.abort(); } catch (x) { /* ignore */ } }
   }
-  function listen(purpose) {
+  function listen(purpose, keepStatus) {
     abortEar();
     if (!SR || S.micBlocked) { S.handsFree = false; S.phase = S.queue.length ? 'confirm' : 'idle'; render(); return; }
     const tok = { purpose, epoch: S.epoch, rec: new SR(), alts: null, err: null };
@@ -138,7 +145,8 @@
     try { r.start(); } catch (e) { S.ear = null; earError('start-failed'); return; }
     keepAwake();
     S.phase = purpose === 'confirm' ? 'listening-confirm' : purpose === 'saw' ? 'listening-saw' : purpose === 'name' ? 'listening-name' : 'listening-value';
-    S.status = ''; render();
+    if (!keepStatus) S.status = '';
+    render();
   }
   function earError(code) {
     S.handsFree = false;
@@ -175,10 +183,16 @@
   function missed(purpose, heard) {
     S.misses++;
     if (S.handsFree && S.misses < 3) {
-      const ask = purpose === 'confirm' ? 'Sorry. Yes or no?' : (heard ? 'No number heard. ' : 'Sorry, I missed that. ') + label(S.field) + '?';
-      S.status = heard ? 'Heard words but no number.' : 'Nothing heard.';
-      sayThenListen(ask, purpose);
-    } else pause(purpose === 'confirm' ? 'Not sure what you said. Say yes or no, or tap a button.' : 'Didn’t catch a number. Tap the mic when ready — your place is kept.');
+      if (!heard) {
+        // Heard nothing: listen again quietly. Talking again would make the iPhone mic deaf again.
+        S.status = purpose === 'confirm' ? 'Didn’t hear you — say yes or no now.' : 'Didn’t hear — say ' + label(S.field).toLowerCase() + ' again.';
+        render(); listen(purpose, true); return;
+      }
+      S.status = 'Heard words but no number.';
+      sayThenListen('No number heard. ' + label(S.field) + '?', purpose);
+      return;
+    }
+    pause(purpose === 'confirm' ? 'Didn’t hear yes or no. Tap Yes or No, or tap the mic and say it.' : 'Didn’t catch a number. Tap the mic when ready — your place is kept.');
   }
 
   function heardText(purpose, alts, via) {
@@ -296,8 +310,8 @@
       case 'command': return command(r.command);
       default:
         S.unclear++;
-        if (S.unclear < 2 && S.handsFree) return askConfirm();
-        return pause('Not sure what you said. Say yes or no, or tap a button.');
+        if (S.unclear < 2 && S.handsFree) { S.status = 'Say yes or no.'; render(); return listen('confirm', true); }
+        return pause('Not sure what you said. Tap Yes or No, or tap the mic and say it.');
     }
   }
 
@@ -628,13 +642,13 @@
     st.className = 'status ' + (S.phase.startsWith('listening') ? 'listening' : S.phase === 'speaking' ? 'speaking' : '');
     const phaseText = {
       'listening-value': 'Listening… say ' + label(S.field).toLowerCase(),
-      'listening-confirm': 'Listening… yes or no?',
+      'listening-confirm': 'Listening… say YES or NO now',
       'listening-name': 'Listening… room name?',
       speaking: 'Reading back…',
       confirm: 'Correct? Say yes or no, or tap.',
       idle: SR && !S.micBlocked ? 'Tap the mic and say the measurement' : 'Type the measurement'
     }[S.phase];
-    stT.textContent = S.status && (S.phase === 'idle' || S.phase === 'confirm') ? S.status : phaseText;
+    stT.textContent = S.status && (S.phase === 'idle' || S.phase === 'confirm' || S.phase.startsWith('listening')) ? S.status : phaseText;
     renderHeard(false);
     $('err').hidden = !S.error; $('errText').textContent = S.error;
 

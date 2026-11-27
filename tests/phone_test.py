@@ -11,7 +11,7 @@ def check(c, m):
 
 with sync_playwright() as p:
     b = p.chromium.launch()
-    ctx = b.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True)
+    ctx = b.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2, is_mobile=True, has_touch=True, user_agent='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1')
     ctx.add_init_script(FAKE)
     pg = ctx.new_page(); errors = []
     pg.on('pageerror', lambda e: errors.append(str(e)))
@@ -97,6 +97,20 @@ with sync_playwright() as p:
     pg.click('#tabMeasure'); pg.click('[data-op="' + db('s.openings[0].id') + '"]'); pg.click('[data-field=wTop]')
     pg.fill('#typed', '1195'); pg.click('#typedForm button'); pg.click('#yesBtn'); pg.wait_for_timeout(100)
     check(db("!s.openings[0].cuts.top"), 'changing top width un-ticks top bead')
+    # iPhone deaf mic after read-back: "yes" not heard
+    pg.click('#tabMeasure'); pg.click('[data-op="' + db('s.openings[1].id') + '"]')
+    n = nrec(); pg.click('#mic'); fresh(n)
+    n = say('2101'); fresh(n)
+    t_spoken = pg.evaluate('__spoken.length')
+    n = nrec(); pg.evaluate('__silence()')
+    check(fresh(n) and pg.evaluate('__spoken.length') == t_spoken, 'missed yes: listens again quietly, does not repeat the read-back')
+    check('say yes or no' in pg.text_content('#statusText').lower(), 'tells you to say yes or no: ' + pg.text_content('#statusText'))
+    n = nrec(); pg.evaluate('__silence()'); fresh(n); pg.evaluate('__silence()')
+    check(until(lambda: ph() == 'confirm') and pg.is_enabled('#yesBtn'), 'after 3 misses: waits with Yes/No buttons, value kept')
+    check(db('s.openings[1].values.hR') is None, 'nothing saved while unanswered')
+    n = nrec(); pg.click('#mic'); fresh(n); say('yes')
+    check(until(lambda: db('s.openings[1].values.hR && s.openings[1].values.hR.value') == 2101), 'tap mic then yes saves')
+    pg.click('#mic'); until(lambda: ph() == 'idle')
     # Siri link opens Saw with a start button
     p2 = ctx.new_page(); p2.goto(URL.replace('8765', '8766') + '#cut'); p2.wait_for_timeout(300)
     check(p2.is_visible('#start') and 'cutting' in p2.text_content('#startTitle'), '#cut link shows Tap to start cutting')

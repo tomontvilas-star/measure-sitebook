@@ -22,7 +22,8 @@
   };
 
   function newOpening(n, extra) {
-    return Object.assign({ id: uid(), label: 'W' + n, kind: 'window', context: 'opening', notes: '', values: {} }, extra || {});
+    const mode = (db && db.settings && db.settings.mode) || 'quick';
+    return Object.assign({ id: uid(), label: 'W' + n, kind: 'window', context: 'opening', mode, notes: '', values: {} }, extra || {});
   }
   function newSurvey(name, address) {
     const s = { id: uid(), name: name || 'Survey ' + new Date().toLocaleDateString('en-IE'), address: address || '', createdAt: Date.now(), updatedAt: Date.now(), openings: [], history: [] };
@@ -30,14 +31,17 @@
     return s;
   }
 
-  let db = Store.load();
+  let db = null;
+  db = Store.load();
   let storageOk = true;
   if (!db || !Array.isArray(db.surveys) || !db.surveys.length) {
     const s = newSurvey();
     db = { version: 1, surveys: [s], settings: {}, current: { surveyId: s.id, openingId: s.openings[0].id } };
     storageOk = Store.save(db);
   }
-  db.settings = Object.assign({ lang: 'en-GB', rate: 1, voice: true, auto: true }, db.settings || {});
+  db.settings = Object.assign({ lang: 'en-GB', rate: 1, voice: true, auto: true, mode: 'quick', voiceURI: '' }, db.settings || {});
+  const modeOf = (o) => o.mode || (o.values.wMid || o.values.hC ? 'full' : 'quick');
+  const keysOf = (o) => L.keysFor(modeOf(o));
 
   const survey = () => db.surveys.find((s) => s.id === db.current.surveyId) || db.surveys[0];
   const opening = () => { const s = survey(); return s.openings.find((o) => o.id === db.current.openingId) || s.openings[0]; };
@@ -45,7 +49,7 @@
 
   /* ---------------- session state (not saved) ---------------- */
   const S = {
-    field: L.nextUnconfirmed(opening().values, L.FIELDS.length - 1) || 'wTop',
+    field: L.nextUnconfirmed(opening().values, null, modeOf(opening())) || keysOf(opening())[0],
     queue: [],          // values waiting for confirmation, head is being asked
     phase: 'idle',      // idle | listening-value | speaking | listening-confirm | confirm
     heard: '', status: '', error: '',
@@ -55,11 +59,23 @@
 
   /* ---------------- speech out ---------------- */
   let voice = null;
+  const NOVELTY = /\b(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|fred|junior|ralph|kathy|grandma|grandpa|eddy|flo|reed|rocko|sandy|shelley)\b/i;
+  function quality(v) {
+    const id = (v.name + ' ' + v.voiceURI).toLowerCase();
+    return /premium/.test(id) ? 3 : /enhanced|neural|natural|siri/.test(id) ? 2 : 1;
+  }
+  function rankVoice(v) {
+    if (!/^en[-_]/i.test(v.lang) || NOVELTY.test(v.name)) return -1;
+    const want = db.settings.lang.toLowerCase(), l = v.lang.replace('_', '-').toLowerCase();
+    return quality(v) * 10 + (l === want ? 4 : /^en-(gb|ie)/.test(l) ? 3 : /^en-(au|nz|za)/.test(l) ? 2 : 1);
+  }
+  function englishVoices() {
+    if (!window.speechSynthesis) return [];
+    return speechSynthesis.getVoices().filter((v) => rankVoice(v) >= 0).sort((a, b) => rankVoice(b) - rankVoice(a) || a.name.localeCompare(b.name));
+  }
   function pickVoice() {
-    if (!window.speechSynthesis) return;
-    const vs = speechSynthesis.getVoices();
-    const want = db.settings.lang;
-    voice = vs.find((v) => v.lang === want && /premium|enhanced|natural/i.test(v.name)) || vs.find((v) => v.lang === want) || vs.find((v) => /^en-(GB|IE)/.test(v.lang)) || vs.find((v) => /^en/.test(v.lang)) || null;
+    const vs = englishVoices();
+    voice = vs.find((v) => v.voiceURI === db.settings.voiceURI) || vs[0] || null;
   }
   if (window.speechSynthesis) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
   let unlocked = false;
@@ -168,7 +184,7 @@
   function handleValue(alts, via) {
     let pick = null, cmd = null, amb = false;
     for (const a of alts) {
-      const u = L.parseUtterance(a, { field: S.field });
+      const u = L.parseUtterance(a, { field: S.field, mode: modeOf(opening()) });
       if (u.items.length) { pick = { u, a }; break; }
       if (u.command && !cmd) cmd = u.command;
       if (u.ambiguous) amb = true;
@@ -176,14 +192,14 @@
     S.heard = pick ? pick.a : (alts[0] || '');
     if (pick) {
       S.misses = 0; S.unclear = 0; S.error = '';
-      const opId = opening().id;
-      const fresh = pick.u.items.map((it) => ({ id: uid(), openingId: opId, field: it.field, value: it.value, heard: pick.a, via }));
+      const opId = opening().id, mode = modeOf(opening());
+      const fresh = pick.u.items.map((it) => ({ id: uid(), openingId: opId, mode, field: it.field, value: it.value, heard: pick.a, via }));
       const rest = S.queue.filter((q) => !fresh.some((f) => f.field === q.field));
       S.queue = fresh.concat(rest);
       return askConfirm();
     }
     if (cmd) return command(cmd);
-    if (amb) { S.status = 'Which allowance?'; return sayThenListen('Width allowance or height allowance?', 'value'); }
+    if (amb) { S.status = 'Which one?'; return sayThenListen('Which one? Say for example: ' + label(S.field).toLowerCase() + ', then the number.', 'value'); }
     return missed('value', S.heard);
   }
 
@@ -192,7 +208,7 @@
     if (!p) return advance();
     S.field = p.field; S.phase = 'confirm'; S.status = ''; render();
     const ep = S.epoch;
-    await speak(L.readback(p.field, p.value));
+    await speak(L.readback(p.field, p.value, p.note));
     if (ep !== S.epoch || S.queue[0] !== p) return;
     S.phase = 'confirm';
     if (S.handsFree && db.settings.auto && SR && !S.micBlocked) listen('confirm'); else render();
@@ -206,14 +222,14 @@
     switch (r.intent) {
       case 'yes': return commit(p);
       case 'correct':
-        S.queue[0] = Object.assign({}, p, { id: uid(), value: r.value, heard, via });
+        S.queue[0] = Object.assign({}, p, { id: uid(), value: r.value, heard, via, note: null });
         S.unclear = 0; return askConfirm();
       case 'no':
         S.queue.shift(); S.field = p.field; S.unclear = 0;
         S.status = 'Not saved.';
         return sayThenListen('OK. ' + label(p.field) + '?', 'value');
       case 'named': {
-        const fresh = r.items.map((it) => ({ id: uid(), openingId: p.openingId, field: it.field, value: it.value, heard, via }));
+        const fresh = r.items.map((it) => ({ id: uid(), openingId: p.openingId, mode: p.mode, field: it.field, value: it.value, heard, via }));
         const head = fresh.find((f) => f.field === p.field) ? [] : [p];
         const rest = S.queue.slice(1).filter((q) => !fresh.some((f) => f.field === q.field));
         S.queue = head.concat(fresh, rest);
@@ -254,28 +270,45 @@
 
   async function advance(saved) {
     const op = opening();
-    const next = L.nextUnconfirmed(op.values, L.FIELD[S.field].index);
+    const next = L.nextUnconfirmed(op.values, S.field, modeOf(op));
     if (!next) {
       S.phase = 'idle'; render();
-      const w = L.workshop(op.values);
+      const w = L.workshop(op.values, modeOf(op));
       const ep = S.epoch;
       if (saved) await speak('All measurements saved for ' + op.label + '. Workshop size ' + L.sayNumber(w.width.value) + ' by ' + L.sayNumber(w.height.value) + '.');
-      if (ep === S.epoch) { S.handsFree = false; S.phase = 'idle'; S.status = 'All eight saved for ' + op.label + '.'; render(); }
+      if (ep === S.epoch) { S.handsFree = false; S.phase = 'idle'; S.status = 'All saved for ' + op.label + '.'; render(); }
       return;
     }
-    S.field = next; render();
+    S.field = next;
+    if (S.handsFree && offerLast(next)) { const ep = S.epoch; if (saved) await speak('Saved.'); if (ep === S.epoch) askConfirm(); return; }
+    render();
     if (S.handsFree) return sayThenListen((saved ? 'Saved. ' : '') + label(next) + '.', 'value');
     S.phase = 'idle'; render();
+  }
+
+  // Allowance: offer the value confirmed on the last opening. It still needs a yes.
+  function lastAllowance(field) {
+    if (field !== 'aW' && field !== 'aH') return null;
+    const s = survey(), op = opening();
+    if (L.confirmedValue(op.values, field) !== null) return null;
+    const h = s.history.slice().reverse().find((x) => x.field === field && x.openingId !== op.id && findOpening(x.openingId));
+    return h ? h.value : null;
+  }
+  function offerLast(field) {
+    const v = lastAllowance(field);
+    if (v === null || S.queue.length) return false;
+    S.queue = [{ id: uid(), openingId: opening().id, mode: modeOf(opening()), field, value: v, heard: '', via: 'same as last', note: 'same as last' }];
+    return true;
   }
 
   function command(c) {
     if (c === 'pause') return pause('Paused. Your place is kept.');
     if (c === 'repeat') return S.queue.length ? askConfirm() : sayThenListen(label(S.field) + '?', 'value');
     if (c === 'skip' || c === 'back') {
-      const idx = L.FIELD[S.field].index;
-      const to = c === 'skip' ? (idx + 1) % L.FIELDS.length : (idx + L.FIELDS.length - 1) % L.FIELDS.length;
+      const ks = keysOf(opening()), idx = ks.indexOf(S.field);
+      const to = c === 'skip' ? (idx + 1) % ks.length : (idx + ks.length - 1) % ks.length;
       S.queue = S.queue.filter((q) => q.field !== S.field);
-      S.field = L.FIELDS[to].key;
+      S.field = ks[to];
       if (S.queue.length) return askConfirm();
       return sayThenListen(label(S.field) + '.', 'value');
     }
@@ -292,6 +325,7 @@
       if (S.phase === 'confirm' && !db.settings.auto) return askConfirm();
       return listen('confirm');
     }
+    if (offerLast(S.field)) return askConfirm();
     listen('value');
   }
   function goField(k) {
@@ -305,8 +339,17 @@
     S.epoch++; abortEar(); hush();
     S.queue = []; S.handsFree = false; S.phase = 'idle'; S.heard = ''; S.status = '';
     db.current.openingId = id;
-    S.field = L.nextUnconfirmed(opening().values, L.FIELDS.length - 1) || 'wTop';
+    S.field = L.nextUnconfirmed(opening().values, null, modeOf(opening())) || keysOf(opening())[0];
     persist(); render();
+  }
+  function setMode(m) {
+    const op = opening();
+    if (modeOf(op) === m) return;
+    S.epoch++; abortEar(); hush(); S.queue = []; S.handsFree = false; S.phase = 'idle'; S.heard = '';
+    if (!change(() => { op.mode = m; db.settings.mode = m; })) return;
+    S.field = L.nextUnconfirmed(op.values, null, m) || L.keysFor(m)[0];
+    S.status = m === 'quick' ? 'Quick: 2 widths, 2 heights.' : 'Full check: 3 widths, 3 heights.';
+    render();
   }
   function persist() {
     const ok = Store.save(db);
@@ -320,16 +363,21 @@
     const s = survey(), op = opening(), vals = op.values;
     $('surveyName').textContent = s.name;
     $('openings').innerHTML = s.openings.map((o) => {
-      const n = L.FIELDS.filter((f) => L.confirmedValue(o.values, f.key) !== null).length;
-      return `<button data-op="${esc(o.id)}" aria-current="${o.id === op.id}">${esc(o.label)} <small>${esc(L.CONTEXTS[o.context].label)} · ${n}/8</small></button>`;
+      const ks = keysOf(o), n = ks.filter((k) => L.confirmedValue(o.values, k) !== null).length;
+      return `<button data-op="${esc(o.id)}" aria-current="${o.id === op.id}">${esc(o.label)} <small>${esc(L.CONTEXTS[o.context].label)} · ${n}/${ks.length}</small></button>`;
     }).join('') + '<button data-op="__add">+ Add</button>';
     $('ctxChip').textContent = L.CONTEXTS[op.context].label + (op.kind === 'door' ? ' · door' : ' · window');
     $('opLabel').textContent = op.label;
-    const done = L.FIELDS.filter((f) => L.confirmedValue(vals, f.key) !== null).length;
-    $('prog').textContent = done + ' of 8 confirmed';
+    const ks = keysOf(op), mode = modeOf(op);
+    const done = ks.filter((k) => L.confirmedValue(vals, k) !== null).length;
+    $('prog').textContent = done + ' of ' + ks.length + ' confirmed';
+    $('modeQuick').setAttribute('aria-pressed', String(mode === 'quick'));
+    $('modeFull').setAttribute('aria-pressed', String(mode === 'full'));
+    if (!ks.includes(S.field)) S.field = L.nextUnconfirmed(vals, null, mode) || ks[0];
 
     const pend = S.queue[0];
-    $('pills').innerHTML = L.FIELDS.map((f, i) => {
+    $('pills').style.gridTemplateColumns = `repeat(${ks.length === 8 && innerWidth < 560 ? 4 : ks.length},minmax(0,1fr))`;
+    $('pills').innerHTML = ks.map((k) => L.FIELD[k]).map((f, i) => {
       const v = L.confirmedValue(vals, f.key);
       const q = S.queue.find((x) => x.field === f.key);
       const cls = ['pill', v !== null ? 'done' : '', q ? 'pend' : '', (i === 3 || i === 6) ? '' : ''].join(' ');
@@ -347,6 +395,8 @@
     else if (saved !== null) sub = 'Saved. Say a new number to change it.';
     else sub = 'Not measured yet.';
     if (mine && L.unusual(mine.field, mine.value)) sub = 'Unusual size — check it. ' + sub;
+    if (mine && mine.note) sub = 'Same as the last opening. ' + sub;
+    if (!mine && saved === null && lastAllowance(S.field) !== null) sub = `Last opening used ${L.fmt(lastAllowance(S.field))} mm — tap the mic and say yes to use it again.`;
     $('sub').textContent = sub;
 
     const st = $('status'), stT = $('statusText');
@@ -382,7 +432,7 @@
     h.querySelector('q').textContent = S.heard;
   }
   function renderWorkshop(op) {
-    const w = L.workshop(op.values);
+    const w = L.workshop(op.values, modeOf(op));
     const el = $('wsValue');
     el.className = 'ws num' + (w.width.ok && w.height.ok ? '' : ' incomplete');
     el.innerHTML = `${w.width.ok ? L.fmt(w.width.value) : '—'} × ${w.height.ok ? L.fmt(w.height.value) : '—'}<span class="unit">mm</span>`;
@@ -422,12 +472,13 @@
     g += `<rect x="${R.x}" y="${R.y}" width="${R.w}" height="${R.h}" fill="none" stroke="${ink}" stroke-width="3" rx="2"/>`;
     g += `<rect x="${R.x + 12}" y="${R.y + 12}" width="${R.w - 24}" height="${R.h - 24}" fill="${door ? 'none' : 'color-mix(in srgb, var(--teal) 6%, transparent)'}" stroke="${mute}" stroke-width="1.5"/>`;
     if (door) g += `<circle cx="${R.x + R.w - 26}" cy="${R.y + R.h * 0.55}" r="5" fill="none" stroke="${mute}" stroke-width="2"/>`;
-    const ws = [['wTop', 0.13], ['wMid', 0.5], ['wBot', 0.87]];
+    const quick = modeOf(op) === 'quick';
+    const ws = quick ? [['wTop', 0.13], ['wBot', 0.87]] : [['wTop', 0.13], ['wMid', 0.5], ['wBot', 0.87]];
     ws.forEach(([k, f]) => {
       const y = R.y + R.h * f, s = st(k);
       g += `<line x1="${R.x + 4}" y1="${y}" x2="${R.x + R.w - 4}" y2="${y}" stroke="${s.color}" stroke-width="${s.wdt}" ${s.dash ? `stroke-dasharray="${s.dash}"` : ''} marker-start="url(#ar)" marker-end="url(#ar)"/>`;
     });
-    const hs = [['hL', 0.13, 0.31], ['hC', 0.5, 0.69], ['hR', 0.87, 0.31]];
+    const hs = quick ? [['hL', 0.13, 0.5], ['hR', 0.87, 0.5]] : [['hL', 0.13, 0.31], ['hC', 0.5, 0.69], ['hR', 0.87, 0.31]];
     hs.forEach(([k, f]) => {
       const x = R.x + R.w * f, s = st(k);
       g += `<line x1="${x}" y1="${R.y + 4}" x2="${x}" y2="${R.y + R.h - 4}" stroke="${s.color}" stroke-width="${s.wdt}" ${s.dash ? `stroke-dasharray="${s.dash}"` : ''} marker-start="url(#ar)" marker-end="url(#ar)"/>`;
@@ -449,6 +500,11 @@
     $('surveyList').innerHTML = db.surveys.slice().sort((a, b) => b.updatedAt - a.updatedAt).map((x) => `<li class="${x.id === s.id ? 'cur' : ''}"><span>${esc(x.name)}<br><small>${esc(x.address || '')} ${x.openings.length} openings · ${esc(new Date(x.updatedAt).toLocaleDateString('en-IE'))}</small></span><button class="btn" data-open="${esc(x.id)}">Open</button><button class="btn danger" data-del="${esc(x.id)}" aria-label="Delete ${esc(x.name)}">Delete</button></li>`).join('');
     $('svName').value = ''; $('svAddr').value = '';
     $('setLang').value = db.settings.lang; $('setRate').value = db.settings.rate; $('setVoice').checked = db.settings.voice; $('setAuto').checked = db.settings.auto;
+    const vs = englishVoices();
+    $('setVoiceName').innerHTML = vs.length ? vs.map((v) => `<option value="${esc(v.voiceURI)}">${esc(v.name)} · ${esc(v.lang)}${quality(v) === 3 ? ' · Premium' : quality(v) === 2 ? ' · Enhanced' : ''}</option>`).join('') : '<option value="">Default voice</option>';
+    if (voice) $('setVoiceName').value = voice.voiceURI;
+    const best = vs[0] ? quality(vs[0]) : 0;
+    $('voiceTip').textContent = best >= 2 ? '' : 'Only basic voices on this iPad — that is why it sounds robotic. Free fix: iPad Settings › Accessibility › Spoken Content (or Read & Speak) › Voices › English › tap a voice marked Premium or Enhanced (e.g. Serena, Daniel, Moira) and download it. Then close and reopen this app and pick it here.';
     $('voiceInfo').textContent = (SR ? 'Voice recognition: available (Safari sends audio to Apple’s free dictation service; needs signal). ' : 'Voice recognition: not available in this browser. ') + (window.speechSynthesis ? 'Read-back: built-in iPad voice, works offline.' : 'Read-back: not available.');
   }
   function ask(text) {
@@ -497,8 +553,8 @@
   function printSurvey() {
     const s = survey();
     const sheets = s.openings.map((o) => {
-      const w = L.workshop(o.values);
-      const rows = L.FIELDS.map((f) => { const v = L.confirmedValue(o.values, f.key); return `<tr><td>${esc(f.label)}</td><td class="n">${v === null ? 'not confirmed' : L.fmt(v) + ' mm'}</td></tr>`; }).join('');
+      const w = L.workshop(o.values, modeOf(o));
+      const rows = keysOf(o).map((k) => L.FIELD[k]).map((f) => { const v = L.confirmedValue(o.values, f.key); return `<tr><td>${esc(f.label)}</td><td class="n">${v === null ? 'not confirmed' : L.fmt(v) + ' mm'}</td></tr>`; }).join('');
       const ws = (side) => side.ok ? L.fmt(side.value) : '—';
       return `<section class="psheet"><svg viewBox="0 0 360 380">${drawing(o, {})}</svg><div><h2>${esc(o.label)} — ${esc(L.CONTEXTS[o.context].label)} (${o.kind})</h2><table>${rows}<tr><th>Overall workshop size</th><th class="n" style="text-align:right">${ws(w.width)} × ${ws(w.height)} mm</th></tr></table>${o.notes ? `<p>${esc(o.notes)}</p>` : ''}<p style="font-size:11px">Smallest confirmed width/height minus its total allowance once. Overall size, not component cutting lengths.${w.width.ok && w.height.ok ? '' : ' INCOMPLETE — missing values.'}</p></div></section>`;
     }).join('');
@@ -526,8 +582,10 @@
     handleValue([t], 'typed');
   });
   $('repeatBtn').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); if (S.queue.length) askConfirm(); else speak(label(S.field) + '.').then(() => { S.phase = 'idle'; render(); }); });
-  $('skipBtn').addEventListener('click', () => { const i = L.FIELD[S.field].index; goField(L.FIELDS[(i + 1) % 8].key); });
-  $('backBtn').addEventListener('click', () => { const i = L.FIELD[S.field].index; goField(L.FIELDS[(i + 7) % 8].key); });
+  $('skipBtn').addEventListener('click', () => { const ks = keysOf(opening()), i = ks.indexOf(S.field); goField(ks[(i + 1) % ks.length]); });
+  $('backBtn').addEventListener('click', () => { const ks = keysOf(opening()), i = ks.indexOf(S.field); goField(ks[(i + ks.length - 1) % ks.length]); });
+  $('modeQuick').addEventListener('click', () => setMode('quick'));
+  $('modeFull').addEventListener('click', () => setMode('full'));
   $('errClose').addEventListener('click', () => { S.error = ''; render(); });
   $('pills').addEventListener('click', (e) => { const b = e.target.closest('[data-field]'); if (b) goField(b.dataset.field); });
   $('openings').addEventListener('click', (e) => {
@@ -583,6 +641,8 @@
   });
   $('setLang').addEventListener('change', () => { change(() => { db.settings.lang = $('setLang').value; }); pickVoice(); });
   $('setRate').addEventListener('change', () => { change(() => { db.settings.rate = Number($('setRate').value); }); });
+  $('setVoiceName').addEventListener('change', () => { change(() => { db.settings.voiceURI = $('setVoiceName').value; }); pickVoice(); });
+  $('testVoice').addEventListener('click', () => { unlockAudio(); pickVoice(); speak('Top width, 1200 millimetres. Correct?').then(() => { S.phase = S.queue.length ? 'confirm' : 'idle'; render(); }); });
   $('setVoice').addEventListener('change', () => { change(() => { db.settings.voice = $('setVoice').checked; }); });
   $('setAuto').addEventListener('change', () => { change(() => { db.settings.auto = $('setAuto').checked; }); });
   document.addEventListener('visibilitychange', () => {

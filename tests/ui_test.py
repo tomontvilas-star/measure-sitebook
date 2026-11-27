@@ -64,7 +64,12 @@ with sync_playwright() as p:
         ok = pg.evaluate('([t,a]) => __say(t,a)', [t, alts]); pg.wait_for_timeout(60); return ok
     last_spoken = lambda: pg.evaluate('__spoken[__spoken.length-1]')
 
-    check(pg.text_content('#fieldName') == 'Top width', 'starts on Top width')
+    check(pg.text_content('#fieldName') == 'Left height', 'Quick starts on Left height')
+    check(pg.evaluate("__measure.db.surveys[0].openings[0].mode") == 'quick', 'new opening defaults to Quick (2+2)')
+    check(pg.locator('#pills button').count() == 6, 'Quick shows 6 pills (4 sizes + 2 allowances)')
+    pg.click('#modeFull'); pg.wait_for_timeout(50)
+    check(pg.locator('#pills button').count() == 8, 'Full check shows 8 pills')
+    check(pg.text_content('#fieldName') == 'Top width', 'Full check starts on Top width')
     # 1 simple value + yes
     pg.click('#mic'); check(wait_phase('listening-value'), 'mic starts listening for value')
     say('1200'); check(wait_phase('listening-confirm'), 'after value it reads back then listens for yes/no')
@@ -188,8 +193,26 @@ with sync_playwright() as p:
     check(pg.is_disabled('#opCtx'), 'cannot switch opening/frame/leaf after measuring')
     pg.click('#opAddCtx'); pg.wait_for_timeout(100)
     check(pg.evaluate("__measure.db.surveys.find(s=>s.id===__measure.db.current.surveyId).openings.map(o=>o.context)") == ['opening', 'frame'], 'frame entry added separately')
+    check(pg.locator('#setVoiceName option').count() >= 1 and pg.is_visible('#testVoice'), 'voice picker present')
     pg.click('#dClose')
     check(pg.text_content('#ctxChip').startswith('Frame') and pg.text_content('#bigValue') == '—', 'frame entry starts empty')
+    # Quick 2+2 on a new opening, allowances offered as "same as last"
+    pg.click('[data-op=__add]'); pg.wait_for_timeout(80); pg.click('#modeQuick'); pg.wait_for_timeout(50)
+    n0 = nrec(); pg.click('#mic'); fresh_listen(n0)
+    n0 = nrec(); say('left 2100 right 2102 top 1200 bottom 1198'); fresh_listen(n0)
+    check(st()['queue'] == [['hL', 2100], ['hR', 2102], ['wTop', 1200], ['wBot', 1198]], 'quick: four sizes queued left, right, top, bottom: ' + str(st()['queue']))
+    for k in ['hL', 'hR', 'wTop', 'wBot']:
+        n0 = nrec(); say('yes'); fresh_listen(n0)
+    check(st()['queue'] == [['aW', 0]] and 'same as last' in last_spoken(), 'width allowance offered from last opening: ' + str(last_spoken()))
+    check(saved('aW') is None, 'offered allowance not saved before yes')
+    n0 = nrec(); say('yes'); fresh_listen(n0)
+    check(st()['queue'] == [['aH', 5]], 'height allowance offered')
+    n0 = nrec(); say('no 6'); fresh_listen(n0)
+    check(last_spoken() == 'Height allowance, 6 millimetres. Correct?', 'can correct an offered allowance')
+    say('yes'); until(lambda: st()['phase'] == 'idle')
+    check(pg.text_content('#wsValue').replace('mm', '').strip() == '1198 × 2094', 'quick workshop size: ' + pg.text_content('#wsValue'))
+    check(pg.locator('#drawing line').count() == 4, 'quick drawing has 4 dimension lines')
+    pg.screenshot(path='/home/claude/measure/shots/quick.png')
     # print view builds
     pg.click('#surveyBtn'); pg.evaluate("(()=>{window.print = () => { window.__printed = true }})()"); pg.click('#pdfBtn'); pg.wait_for_timeout(300)
     check(pg.evaluate('window.__printed === true') and 'Overall workshop size' in pg.inner_html('#print'), 'PDF/print sheet generated')
@@ -206,7 +229,7 @@ with sync_playwright() as p:
     p2.goto(URL); p2.wait_for_timeout(300)
     check(p2.is_disabled('#mic') and p2.text_content('#micLabel') == 'Voice off', 'no speech support: mic off')
     p2.fill('#typed', '1200'); p2.click('#typedForm button'); p2.wait_for_timeout(80); p2.click('#yesBtn'); p2.wait_for_timeout(80)
-    check(p2.evaluate("JSON.parse(localStorage.getItem('measure.sitebook.v1')).surveys[0].openings[0].values.wTop.value") == 1200, 'typing works without voice')
+    check(p2.evaluate("JSON.parse(localStorage.getItem('measure.sitebook.v1')).surveys[0].openings[0].values.hL.value") == 1200, 'typing works without voice')
     check(e2 == [], 'no errors without voice')
     b.close()
 

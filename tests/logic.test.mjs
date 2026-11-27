@@ -156,9 +156,14 @@ test('unconfirmed values do not count', () => {
 });
 
 test('next unconfirmed field wraps and ends', () => {
-  assert.equal(L.nextUnconfirmed({}, 0), 'wMid');
-  assert.equal(L.nextUnconfirmed(conf({ wMid: 1, wBot: 1, hL: 1, hC: 1, hR: 1, aW: 1, aH: 1 }), 0), 'wTop');
-  assert.equal(L.nextUnconfirmed(conf({ wTop: 1, wMid: 1, wBot: 1, hL: 1, hC: 1, hR: 1, aW: 1, aH: 1 }), 0), null);
+  assert.equal(L.nextUnconfirmed({}, 'wTop', 'full'), 'wMid');
+  assert.equal(L.nextUnconfirmed({}, null, 'full'), 'wTop');
+  assert.equal(L.nextUnconfirmed(conf({ wMid: 1, wBot: 1, hL: 1, hC: 1, hR: 1, aW: 1, aH: 1 }), 'wTop', 'full'), 'wTop');
+  assert.equal(L.nextUnconfirmed(conf({ wTop: 1, wMid: 1, wBot: 1, hL: 1, hC: 1, hR: 1, aW: 1, aH: 1 }), 'wTop', 'full'), null);
+  assert.equal(L.nextUnconfirmed(conf({ wTop: 1 }), 'wTop', 'quick'), 'wBot');
+  assert.equal(L.nextUnconfirmed(conf({ wTop: 1, wBot: 1, hL: 1, hR: 1, aW: 0, aH: 0 }), 'aH', 'quick'), null);
+  assert.equal(L.nextUnconfirmed({}, null, 'quick'), 'hL');
+  assert.equal(L.nextUnconfirmed(conf({ hL: 1 }), 'hL', 'quick'), 'hR');
 });
 
 test('confirmValue rejects junk and does not mutate', () => {
@@ -177,4 +182,31 @@ test('backup validation keeps good data and drops junk', () => {
   assert.deepEqual(Object.keys(r.surveys[0].openings[0].values), ['wTop']);
   assert.equal(r.surveys[0].openings[0].context, 'frame');
   assert.equal(L.validateBackup({}).ok, false);
+});
+
+test('quick mode: 2 widths + 2 heights', () => {
+  const q = (t, f) => L.parseUtterance(t, { field: f, mode: 'quick' });
+  const it = (t, f) => q(t, f).items.map((x) => [x.field, x.value]);
+  assert.deepEqual(it('1200', 'wTop'), [['wTop', 1200]]);
+  assert.deepEqual(it('1200 1198', 'wTop'), [['wTop', 1200], ['wBot', 1198]]);
+  assert.deepEqual(it('left 2100 right 2102 top 1200 bottom 1198', 'hL'), [['hL', 2100], ['hR', 2102], ['wTop', 1200], ['wBot', 1198]]);
+  assert.deepEqual(it('2100 2102 1200 1198', 'hL'), [['hL', 2100], ['hR', 2102], ['wTop', 1200], ['wBot', 1198]]);
+  assert.deepEqual(it('width 1198', 'wBot'), [['wBot', 1198]]);
+  assert.equal(it('middle 1200', 'wTop').length, 0);
+  assert.deepEqual(it('width allowance 10', 'wTop'), [['aW', 10]]);
+  const w = L.workshop(conf({ wTop: 1200, wBot: 1198, hL: 2100, hR: 2102, aW: 10, aH: 5 }), 'quick');
+  assert.equal(w.width.value, 1188); assert.equal(w.height.value, 2095);
+  assert.equal(L.workshop(conf({ wTop: 1200, wBot: 1198, hL: 2100, hR: 2102 }), 'quick').width.ok, false);
+  assert.equal(L.parseConfirm('no left is 2100', { field: 'wTop', value: 1200, mode: 'quick' }).intent, 'named');
+});
+
+test('full mode: bare "width" only fills the width you are on', () => {
+  const f = (t, fld) => L.parseUtterance(t, { field: fld, mode: 'full' });
+  assert.deepEqual(f('width 1200', 'wMid').items.map((x) => [x.field, x.value]), [['wMid', 1200]]);
+  assert.equal(f('width 1200', 'hL').items.length, 0);
+  assert.equal(f('width 1200', 'hL').ambiguous, true);
+});
+
+test('read-back with note', () => {
+  assert.equal(L.readback('aW', 10, 'same as last'), 'Width allowance, 10 millimetres, same as last. Correct?');
 });

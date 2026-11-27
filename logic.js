@@ -12,6 +12,12 @@
     { key: 'aW', label: 'Width allowance', short: 'W allow', group: 'a' },
     { key: 'aH', label: 'Height allowance', short: 'H allow', group: 'a' }
   ];
+  // Quick: 2 widths + 2 heights (the usual 4). Full: 3 of each for old / out-of-square openings.
+  const MODES = {
+    quick: { label: 'Quick', keys: ['hL', 'hR', 'wTop', 'wBot', 'aW', 'aH'] }, // asked in the order Tomas measures: left, right, top, bottom
+    full: { label: 'Full check', keys: ['wTop', 'wMid', 'wBot', 'hL', 'hC', 'hR', 'aW', 'aH'] }
+  };
+  const keysFor = (mode) => (MODES[mode] || MODES.full).keys;
   const FIELD = Object.fromEntries(FIELDS.map((f, i) => [f.key, Object.assign({ index: i }, f)]));
   const WIDTHS = ['wTop', 'wMid', 'wBot'];
   const HEIGHTS = ['hL', 'hC', 'hR'];
@@ -186,6 +192,7 @@
   const POS = { top: 'top', tops: 'top', topp: 'top', tap: 'top', middle: 'middle', mid: 'middle', midle: 'middle', meddle: 'middle', bottom: 'bottom', bottoms: 'bottom', button: 'bottom', botton: 'bottom', bottem: 'bottom', buttom: 'bottom', left: 'left', lift: 'left', laft: 'left', right: 'right', write: 'right', rite: 'right', centre: 'centre', center: 'centre', central: 'centre', centrum: 'centre', senter: 'centre' };
   const DIM = { width: 'w', widths: 'w', with: 'w', wide: 'w', wit: 'w', whit: 'w', wid: 'w', widt: 'w', height: 'h', heights: 'h', high: 'h', hight: 'h', heigth: 'h', hite: 'h', haight: 'h' };
   const ALLOW = new Set(['allowance', 'allowances', 'allowence', 'alowance', 'allowans', 'allow', 'clearance', 'deduction', 'deduct', 'tolerance']);
+  const GENERIC = { width: 'w', widths: 'w', widt: 'w', height: 'h', heights: 'h', hight: 'h', heigth: 'h', haight: 'h' };
   const POS_W = { top: 'wTop', middle: 'wMid', centre: 'wMid', bottom: 'wBot' };
   const POS_H = { left: 'hL', centre: 'hC', middle: 'hC', right: 'hR' };
   const POS_BARE = { top: 'wTop', middle: 'wMid', bottom: 'wBot', left: 'hL', centre: 'hC', right: 'hR' };
@@ -202,6 +209,10 @@
         if (names.length && names[names.length - 1].end >= span[0] - 0 && names[names.length - 1].kind === 'dim') names.pop();
         names.push({ field: d === 'w' ? 'aW' : d === 'h' ? 'aH' : null, ambiguous: !d, allowance: true, start: Math.max(0, span[0]), end: span[1] });
         i = span[1];
+        continue;
+      }
+      if (GENERIC[t] && !POS[tokens[i - 1]] && !POS[tokens[i + 1]] && !ALLOW.has(tokens[i + 1]) && !ALLOW.has(tokens[i - 1])) {
+        names.push({ field: GENERIC[t], generic: true, start: i, end: i });
         continue;
       }
       if (POS[t]) {
@@ -252,30 +263,40 @@
     const items = [];
     let ambiguous = false;
     const used = new Set();
+    const mode = ctx.mode || 'full';
+    const keys = keysFor(mode);
+    const curGroup = ctx.field ? FIELD[ctx.field].group : null;
+    const fit = (field) => {
+      if (!field) return null;
+      if (field === 'w' || field === 'h') return curGroup === field ? ctx.field : null; // bare "width 1200": only the width you are on
+      return keys.includes(field) ? field : null;                                    // e.g. "middle" is not on a Quick sheet
+    };
     names.forEach((n, ni) => {
       const limit = ni + 1 < names.length ? names[ni + 1].start : Infinity;
       const num = nums.find((x, xi) => !used.has(xi) && x.start > n.end && x.start < limit);
       if (!num) return;
       used.add(nums.indexOf(num));
-      let field = n.field;
+      let field = fit(n.field);
+      if (!field && n.generic) { ambiguous = true; return; }
       if (!field && n.allowance) {
         if (ctx.field === 'aW' || ctx.field === 'aH') field = ctx.field;
         else { ambiguous = true; return; }
       }
+      if (!field) { ambiguous = true; return; }
       items.push({ field, value: num.value, named: true });
     });
     const unnamed = nums.filter((x, xi) => !used.has(xi));
     // unnamed numbers spoken before any name, or with no names at all
     const firstName = names.length ? names[0].start : Infinity;
     const lead = unnamed.filter((x) => x.start < firstName);
-    if (lead.length && ctx.field) {
-      let idx = FIELD[ctx.field].index;
+    if (lead.length && ctx.field && keys.includes(ctx.field)) {
+      let idx = keys.indexOf(ctx.field);
       const taken = new Set(items.map((x) => x.field));
       lead.forEach((x) => {
-        while (idx < FIELDS.length && taken.has(FIELDS[idx].key)) idx++;
-        if (idx < FIELDS.length) { items.unshift({ field: FIELDS[idx].key, value: x.value, named: false }); taken.add(FIELDS[idx].key); idx++; }
+        while (idx < keys.length && taken.has(keys[idx])) idx++;
+        if (idx < keys.length) { items.unshift({ field: keys[idx], value: x.value, named: false }); taken.add(keys[idx]); idx++; }
       });
-      items.sort((a, b) => FIELD[a.field].index - FIELD[b.field].index);
+      items.sort((a, b) => keys.indexOf(a.field) - keys.indexOf(b.field));
     }
     // later names replace earlier ones for the same field (last said wins)
     const byField = new Map();
@@ -291,7 +312,7 @@
    */
   function parseConfirm(text, pending) {
     const s = normalize(text);
-    const u = parseUtterance(text, { field: pending && pending.field });
+    const u = parseUtterance(text, { field: pending && pending.field, mode: pending && pending.mode });
     if (/\b(not sure|dont know|no idea|maybe|hang on)\b/.test(s)) return { intent: 'unclear' };
     const yes = YES.test(s) && !/\bnot (right|correct)\b/.test(s);
     const no = NO.test(s);
@@ -325,9 +346,9 @@
     if (g === 'a') return v > 150;
     return v < 150 || v > 6000;
   }
-  function readback(field, v) {
+  function readback(field, v, note) {
     const warn = unusual(field, v) ? 'Check this. ' : '';
-    return `${warn}${FIELD[field].label}, ${sayNumber(v)} millimetres. Correct?`;
+    return `${warn}${FIELD[field].label}, ${sayNumber(v)} millimetres${note ? ', ' + note : ''}. Correct?`;
   }
 
   /* ---------- measurement record helpers ---------- */
@@ -336,7 +357,7 @@
     return e && e.confirmed === true && typeof e.value === 'number' && isFinite(e.value) ? e.value : null;
   }
 
-  function workshop(values) {
+  function workshop(values, mode) {
     function side(keys, akey) {
       const vals = keys.map((k) => ({ key: k, v: confirmedValue(values, k) }));
       const missing = vals.filter((x) => x.v === null).map((x) => x.key);
@@ -352,12 +373,15 @@
       const ok = missing.length === 0;
       return { ok, value: ok ? Math.round((min - allowance) * 10) / 10 : null, min, minKey, allowance, missing, spread };
     }
+    if (mode === 'quick') return { width: side(['wTop', 'wBot'], 'aW'), height: side(['hL', 'hR'], 'aH') };
     return { width: side(WIDTHS, 'aW'), height: side(HEIGHTS, 'aH') };
   }
 
-  function nextUnconfirmed(values, fromIndex) {
-    for (let step = 1; step <= FIELDS.length; step++) {
-      const k = FIELDS[(fromIndex + step) % FIELDS.length].key;
+  function nextUnconfirmed(values, fromKey, mode) {
+    const keys = keysFor(mode);
+    const from = keys.indexOf(fromKey); // -1 = start at the first field
+    for (let step = 1; step <= keys.length; step++) {
+      const k = keys[(from + step + keys.length) % keys.length];
       if (confirmedValue(values, k) === null) return k;
     }
     return null;
@@ -387,14 +411,14 @@
           const e = o.values[k];
           if (FIELD[k] && e && typeof e.value === 'number' && isFinite(e.value) && e.value >= 0) values[k] = { value: e.value, confirmed: e.confirmed === true, at: e.at || null, via: e.via || null };
         });
-        return { id: String(o.id || ''), label: String(o.label || 'Opening').slice(0, 60), kind: o.kind === 'door' ? 'door' : 'window', context: CONTEXTS[o.context] ? o.context : 'opening', notes: String(o.notes || '').slice(0, 500), values };
+        return { id: String(o.id || ''), mode: MODES[o.mode] ? o.mode : (values.wMid || values.hC ? 'full' : 'quick'), label: String(o.label || 'Opening').slice(0, 60), kind: o.kind === 'door' ? 'door' : 'window', context: CONTEXTS[o.context] ? o.context : 'opening', notes: String(o.notes || '').slice(0, 500), values };
       });
       clean.push({ id: String(s.id || ''), name: String(s.name || 'Survey').slice(0, 80), address: String(s.address || '').slice(0, 160), createdAt: s.createdAt || Date.now(), updatedAt: s.updatedAt || Date.now(), openings, history: Array.isArray(s.history) ? s.history.slice(-2000) : [] });
     });
     return { ok: clean.length > 0, surveys: clean, errors };
   }
 
-  const api = { FIELDS, FIELD, WIDTHS, HEIGHTS, CONTEXTS, normalize, parseNumbers, parseUtterance, parseConfirm, readback, fmt, sayNumber, unusual, workshop, nextUnconfirmed, confirmValue, confirmedValue, validateBackup };
+  const api = { FIELDS, FIELD, MODES, keysFor, WIDTHS, HEIGHTS, CONTEXTS, normalize, parseNumbers, parseUtterance, parseConfirm, readback, fmt, sayNumber, unusual, workshop, nextUnconfirmed, confirmValue, confirmedValue, validateBackup };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MeasureLogic = api;
 })(typeof self !== 'undefined' ? self : this);

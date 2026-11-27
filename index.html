@@ -50,7 +50,10 @@ main{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px;
 .chip{display:inline-flex;align-items:center;min-height:28px;padding:0 10px;border-radius:14px;background:#ffffff1f;font-weight:600}
 .ctx .prog{margin-left:auto;opacity:.8}
 .pills{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px}
-@media(max-width:560px){.pills{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.mode{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:#00000026;border-radius:12px;padding:4px}
+.mode button{min-height:48px;border:0;border-radius:9px;background:transparent;color:#fff;font-weight:700;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.15}
+.mode button small{font-weight:500;font-size:13px;opacity:.8}
+.mode button[aria-pressed=true]{background:#fff;color:var(--teal)}
 .pill{min-height:52px;border-radius:10px;border:1px solid #ffffff30;background:#ffffff0d;color:#fff;padding:4px 2px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.1}
 .pill small{font-size:13px;opacity:.8}
 .pill b{font:600 18px/1.1 "Barlow Condensed",sans-serif}
@@ -169,6 +172,7 @@ main{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px;
 <main>
   <section class="now" id="now" aria-label="Current measurement">
     <div class="ctx"><span class="chip" id="ctxChip">Opening</span><span id="opLabel" style="font-weight:600"></span><span class="prog" id="prog"></span></div>
+    <div class="mode" role="group" aria-label="How many measurements"><button id="modeQuick" aria-pressed="true">Quick <small>2 widths · 2 heights</small></button><button id="modeFull" aria-pressed="false">Full check <small>3 widths · 3 heights</small></button></div>
     <div class="pills" id="pills" role="group" aria-label="Measurements"></div>
     <div>
       <h1 class="field-name" id="fieldName">Top width</h1>
@@ -251,6 +255,9 @@ main{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px;
     <h3>Voice</h3>
     <div class="form">
       <label>Recognition accent<select id="setLang"><option value="en-GB">English (UK)</option><option value="en-IE">English (Ireland)</option><option value="en-US">English (US)</option></select></label>
+      <label>Read-back voice<select id="setVoiceName"></select></label>
+      <div class="row"><button class="btn" id="testVoice">Test voice</button></div>
+      <p class="note warn" id="voiceTip"></p>
       <label>Read-back speed<input type="range" id="setRate" min="0.7" max="1.3" step="0.05"></label>
       <label class="row" style="color:var(--ink)"><input type="checkbox" id="setVoice" style="min-height:24px;width:24px"> Read measurements back aloud</label>
       <label class="row" style="color:var(--ink)"><input type="checkbox" id="setAuto" style="min-height:24px;width:24px"> Hands-free: listen for yes/no straight after read-back</label>

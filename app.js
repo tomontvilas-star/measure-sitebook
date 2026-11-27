@@ -621,6 +621,37 @@
       }, 300); };
       stopLater(r1, 7000);
     }
+    if (n === 7 || n === 8) {
+      // Recording route (what Cloudflare needs): does the mic still pick up sound after the phone plays sound / speaks?
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { log('no getUserMedia'); return; }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      const ac = new AC(); ac.resume();               // created during the tap so iOS lets it run
+      navigator.mediaDevices.getUserMedia({ audio: true }).then(async (stream) => {
+        const an = ac.createAnalyser(); an.fftSize = 1024; ac.createMediaStreamSource(stream).connect(an);
+        const buf = new Float32Array(an.fftSize);
+        const loudest = (ms) => new Promise((res) => {
+          let m = 0; const until = performance.now() + ms;
+          const iv = setInterval(() => {
+            an.getFloatTimeDomainData(buf); let sum = 0; for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+            m = Math.max(m, Math.sqrt(sum / buf.length));
+            if (performance.now() > until) { clearInterval(iv); res(Math.round(m * 1000)); }
+          }, 50);
+        });
+        log('recording on — say ONE THOUSAND now');
+        const before = await loudest(3500); log('loudest before: ' + before);
+        if (n === 7) {
+          const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 660; g.gain.value = 0.3;
+          o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + 0.8); log('phone plays a sound');
+          await new Promise((r) => setTimeout(r, 900));
+        } else {
+          await say('Top width, 1200 millimetres. Correct?');
+        }
+        log('— say YES now —');
+        const after = await loudest(4000); log('loudest after: ' + after);
+        log(after >= Math.max(8, before * 0.25) ? 'RESULT: recording still hears you — GOOD' : 'RESULT: recording deaf after sound — BAD');
+        stream.getTracks().forEach((t) => t.stop()); ac.close();
+      }).catch((e) => log('mic refused: ' + e.name));
+    }
     if (n === 3) {
       const r = mk(true); log('mic start continuous (from tap)');
       try { r.start(); } catch (e) { log('start threw ' + e.message); }
@@ -888,7 +919,7 @@
 
   /* ---------------- events ---------------- */
   $('mic').addEventListener('click', micTap);
-  [1, 2, 3, 4, 5, 6].forEach((n) => $('vt' + n).addEventListener('click', () => voiceTest(n)));
+  [1, 2, 3, 4, 5, 6, 7, 8].forEach((n) => $('vt' + n).addEventListener('click', () => voiceTest(n)));
   $('sawMic').addEventListener('click', sawMicTap);
   $('sawCut').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); hush(); sawCutNext(); });
   $('sawBack').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); hush(); sawBack(); });

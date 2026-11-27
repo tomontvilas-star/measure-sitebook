@@ -1,0 +1,594 @@
+/* Measure — Site book: app shell, voice loop, storage. Uses window.MeasureLogic. */
+{
+  const L = window.MeasureLogic;
+  const $ = (s) => document.getElementById(s);
+  const KEY = 'measure.sitebook.v1';
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const label = (k) => L.FIELD[k].label;
+
+  /* ---------------- storage (every save is read back and compared) ---------------- */
+  const Store = {
+    load() {
+      try { const raw = localStorage.getItem(KEY); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+    },
+    save(data) {
+      try {
+        const s = JSON.stringify(data);
+        localStorage.setItem(KEY, s);
+        return localStorage.getItem(KEY) === s;
+      } catch (e) { return false; }
+    }
+  };
+
+  function newOpening(n, extra) {
+    return Object.assign({ id: uid(), label: 'W' + n, kind: 'window', context: 'opening', notes: '', values: {} }, extra || {});
+  }
+  function newSurvey(name, address) {
+    const s = { id: uid(), name: name || 'Survey ' + new Date().toLocaleDateString('en-IE'), address: address || '', createdAt: Date.now(), updatedAt: Date.now(), openings: [], history: [] };
+    s.openings.push(newOpening(1));
+    return s;
+  }
+
+  let db = Store.load();
+  let storageOk = true;
+  if (!db || !Array.isArray(db.surveys) || !db.surveys.length) {
+    const s = newSurvey();
+    db = { version: 1, surveys: [s], settings: {}, current: { surveyId: s.id, openingId: s.openings[0].id } };
+    storageOk = Store.save(db);
+  }
+  db.settings = Object.assign({ lang: 'en-GB', rate: 1, voice: true, auto: true }, db.settings || {});
+
+  const survey = () => db.surveys.find((s) => s.id === db.current.surveyId) || db.surveys[0];
+  const opening = () => { const s = survey(); return s.openings.find((o) => o.id === db.current.openingId) || s.openings[0]; };
+  const findOpening = (id) => { for (const s of db.surveys) { const o = s.openings.find((x) => x.id === id); if (o) return { s, o }; } return null; };
+
+  /* ---------------- session state (not saved) ---------------- */
+  const S = {
+    field: L.nextUnconfirmed(opening().values, L.FIELDS.length - 1) || 'wTop',
+    queue: [],          // values waiting for confirmation, head is being asked
+    phase: 'idle',      // idle | listening-value | speaking | listening-confirm | confirm
+    heard: '', status: '', error: '',
+    handsFree: false, epoch: 0, ear: null, misses: 0, unclear: 0, micBlocked: false
+  };
+  window.__measure = { S, get db() { return db; }, Store };
+
+  /* ---------------- speech out ---------------- */
+  let voice = null;
+  function pickVoice() {
+    if (!window.speechSynthesis) return;
+    const vs = speechSynthesis.getVoices();
+    const want = db.settings.lang;
+    voice = vs.find((v) => v.lang === want && /premium|enhanced|natural/i.test(v.name)) || vs.find((v) => v.lang === want) || vs.find((v) => /^en-(GB|IE)/.test(v.lang)) || vs.find((v) => /^en/.test(v.lang)) || null;
+  }
+  if (window.speechSynthesis) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+  let unlocked = false;
+  function unlockAudio() {
+    if (unlocked || !window.speechSynthesis) return;
+    unlocked = true;
+    try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) { /* ignore */ }
+  }
+  function speak(text) {
+    return new Promise((resolve) => {
+      if (!db.settings.voice || !window.speechSynthesis) { resolve(); return; }
+      try { speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = db.settings.lang; u.rate = db.settings.rate; if (voice) u.voice = voice;
+      let done = false;
+      const fin = () => { if (done) return; done = true; clearTimeout(t); setTimeout(resolve, 280); };
+      u.onend = fin; u.onerror = fin;
+      const t = setTimeout(fin, 1800 + text.length * 85 / db.settings.rate); // Safari sometimes never fires onend
+      S.phase = 'speaking'; render();
+      speechSynthesis.speak(u);
+    });
+  }
+  function hush() { try { window.speechSynthesis && speechSynthesis.cancel(); } catch (e) { /* ignore */ } }
+
+  /* ---------------- speech in ---------------- */
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  function abortEar() {
+    const e = S.ear; S.ear = null;
+    if (e) { clearTimeout(e.timer); try { e.rec.abort(); } catch (x) { /* ignore */ } }
+  }
+  function listen(purpose) {
+    abortEar();
+    if (!SR || S.micBlocked) { S.handsFree = false; S.phase = S.queue.length ? 'confirm' : 'idle'; render(); return; }
+    const tok = { purpose, epoch: S.epoch, rec: new SR(), alts: null, err: null };
+    S.ear = tok;
+    const r = tok.rec;
+    r.lang = db.settings.lang; r.interimResults = true; r.continuous = false; r.maxAlternatives = 5;
+    const live = () => S.ear === tok && S.epoch === tok.epoch;
+    r.onresult = (e) => {
+      if (!live()) return;
+      const res = e.results[e.results.length - 1];
+      const alts = Array.from(res).map((a) => a.transcript).filter(Boolean);
+      if (!alts.length) return;
+      tok.alts = alts; S.heard = alts[0]; renderHeard(true);
+      if (res.isFinal) { tok.final = true; try { r.stop(); } catch (x) { /* ignore */ } }
+    };
+    r.onerror = (e) => { if (live()) tok.err = e.error; };
+    r.onend = () => {
+      if (!live()) return;            // cancelled or stale: never touches any field
+      S.ear = null; clearTimeout(tok.timer);
+      if (tok.alts) heardText(purpose, tok.alts, 'voice');
+      else if (tok.err && !['no-speech', 'aborted'].includes(tok.err)) earError(tok.err);
+      else missed(purpose, '');
+    };
+    tok.timer = setTimeout(() => { if (live()) { try { r.stop(); } catch (x) { /* ignore */ } } }, 9000);
+    try { r.start(); } catch (e) { S.ear = null; earError('start-failed'); return; }
+    S.phase = purpose === 'confirm' ? 'listening-confirm' : 'listening-value';
+    S.status = ''; render();
+  }
+  function earError(code) {
+    S.handsFree = false;
+    S.phase = S.queue.length ? 'confirm' : 'idle';
+    if (code === 'not-allowed' || code === 'service-not-allowed') {
+      S.micBlocked = true;
+      S.error = 'Microphone or speech recognition is blocked. On iPad: Settings › Apps › Safari › Microphone › Allow, and Settings › General › Keyboard › Enable Dictation. Then reload. You can still type, or use the keyboard mic.';
+    } else if (code === 'network') {
+      S.error = 'Speech recognition could not reach the internet. Type the number, or try again when you have signal.';
+    } else if (code === 'audio-capture') {
+      S.error = 'No microphone found. Type the number instead.';
+    } else if (code === 'start-failed') {
+      S.status = 'Tap the mic to listen.';
+    } else {
+      S.error = 'Speech stopped (' + code + '). Tap the mic to try again. Your place is kept.';
+    }
+    render();
+  }
+
+  /* ---------------- the conversation ---------------- */
+  function pause(msg) {
+    S.epoch++; abortEar(); hush();
+    S.handsFree = false;
+    S.phase = S.queue.length ? 'confirm' : 'idle';
+    S.status = msg || 'Paused. Your place is kept.';
+    render();
+  }
+  async function sayThenListen(text, purpose) {
+    const ep = S.epoch;
+    await speak(text);
+    if (ep !== S.epoch) return;
+    if (S.handsFree) listen(purpose); else { S.phase = S.queue.length ? 'confirm' : 'idle'; render(); }
+  }
+  function missed(purpose, heard) {
+    S.misses++;
+    if (S.handsFree && S.misses < 3) {
+      const ask = purpose === 'confirm' ? 'Sorry. Yes or no?' : (heard ? 'No number heard. ' : 'Sorry, I missed that. ') + label(S.field) + '?';
+      S.status = heard ? 'Heard words but no number.' : 'Nothing heard.';
+      sayThenListen(ask, purpose);
+    } else pause(purpose === 'confirm' ? 'Not sure what you said. Say yes or no, or tap a button.' : 'Didn’t catch a number. Tap the mic when ready — your place is kept.');
+  }
+
+  function heardText(purpose, alts, via) {
+    if (purpose === 'confirm' && S.queue.length) return handleConfirm(alts, via);
+    return handleValue(alts, via);
+  }
+
+  function handleValue(alts, via) {
+    let pick = null, cmd = null, amb = false;
+    for (const a of alts) {
+      const u = L.parseUtterance(a, { field: S.field });
+      if (u.items.length) { pick = { u, a }; break; }
+      if (u.command && !cmd) cmd = u.command;
+      if (u.ambiguous) amb = true;
+    }
+    S.heard = pick ? pick.a : (alts[0] || '');
+    if (pick) {
+      S.misses = 0; S.unclear = 0; S.error = '';
+      const opId = opening().id;
+      const fresh = pick.u.items.map((it) => ({ id: uid(), openingId: opId, field: it.field, value: it.value, heard: pick.a, via }));
+      const rest = S.queue.filter((q) => !fresh.some((f) => f.field === q.field));
+      S.queue = fresh.concat(rest);
+      return askConfirm();
+    }
+    if (cmd) return command(cmd);
+    if (amb) { S.status = 'Which allowance?'; return sayThenListen('Width allowance or height allowance?', 'value'); }
+    return missed('value', S.heard);
+  }
+
+  async function askConfirm() {
+    const p = S.queue[0];
+    if (!p) return advance();
+    S.field = p.field; S.phase = 'confirm'; S.status = ''; render();
+    const ep = S.epoch;
+    await speak(L.readback(p.field, p.value));
+    if (ep !== S.epoch || S.queue[0] !== p) return;
+    S.phase = 'confirm';
+    if (S.handsFree && db.settings.auto && SR && !S.micBlocked) listen('confirm'); else render();
+  }
+
+  function handleConfirm(alts, via) {
+    const p = S.queue[0];
+    let r = { intent: 'unclear' }, heard = alts[0] || '';
+    for (const a of alts) { const x = L.parseConfirm(a, p); if (x.intent !== 'unclear') { r = x; heard = a; break; } }
+    S.heard = heard;
+    switch (r.intent) {
+      case 'yes': return commit(p);
+      case 'correct':
+        S.queue[0] = Object.assign({}, p, { id: uid(), value: r.value, heard, via });
+        S.unclear = 0; return askConfirm();
+      case 'no':
+        S.queue.shift(); S.field = p.field; S.unclear = 0;
+        S.status = 'Not saved.';
+        return sayThenListen('OK. ' + label(p.field) + '?', 'value');
+      case 'named': {
+        const fresh = r.items.map((it) => ({ id: uid(), openingId: p.openingId, field: it.field, value: it.value, heard, via }));
+        const head = fresh.find((f) => f.field === p.field) ? [] : [p];
+        const rest = S.queue.slice(1).filter((q) => !fresh.some((f) => f.field === q.field));
+        S.queue = head.concat(fresh, rest);
+        return askConfirm();
+      }
+      case 'command': return command(r.command);
+      default:
+        S.unclear++;
+        if (S.unclear < 2 && S.handsFree) return askConfirm();
+        return pause('Not sure what you said. Say yes or no, or tap a button.');
+    }
+  }
+
+  function commit(p) {
+    if (S.queue[0] !== p) return;                 // stale
+    const hit = findOpening(p.openingId);
+    if (!hit) { S.queue.shift(); return pause('That opening was removed. Nothing saved.'); }
+    const before = JSON.stringify(db);            // rollback copy
+    const prev = L.confirmedValue(hit.o.values, p.field);
+    try {
+      hit.o.values = L.confirmValue(hit.o.values, p.field, p.value, { via: p.via, heard: String(p.heard || '').slice(0, 120) });
+    } catch (e) { S.queue.shift(); return pause('That value could not be used. Nothing saved.'); }
+    hit.s.history.push({ t: Date.now(), openingId: hit.o.id, field: p.field, value: p.value, prev, via: p.via });
+    hit.s.updatedAt = Date.now();
+    if (!Store.save(db)) {
+      db = JSON.parse(before);                    // saved value is untouched
+      S.epoch++; abortEar(); S.handsFree = false; S.phase = 'confirm';
+      S.error = 'Save failed — nothing changed and I have not moved on. Storage may be full or private browsing is on. Download a backup, then press Yes again.';
+      render(); speak('Save failed. Not moving on.');
+      return;
+    }
+    storageOk = true;
+    S.queue.shift(); S.unclear = 0; S.misses = 0; S.error = '';
+    toast(label(p.field) + ' saved: ' + L.fmt(p.value) + ' mm');
+    if (S.queue.length) return askConfirm();
+    return advance(true);
+  }
+
+  async function advance(saved) {
+    const op = opening();
+    const next = L.nextUnconfirmed(op.values, L.FIELD[S.field].index);
+    if (!next) {
+      S.phase = 'idle'; render();
+      const w = L.workshop(op.values);
+      const ep = S.epoch;
+      if (saved) await speak('All measurements saved for ' + op.label + '. Workshop size ' + L.sayNumber(w.width.value) + ' by ' + L.sayNumber(w.height.value) + '.');
+      if (ep === S.epoch) { S.handsFree = false; S.phase = 'idle'; S.status = 'All eight saved for ' + op.label + '.'; render(); }
+      return;
+    }
+    S.field = next; render();
+    if (S.handsFree) return sayThenListen((saved ? 'Saved. ' : '') + label(next) + '.', 'value');
+    S.phase = 'idle'; render();
+  }
+
+  function command(c) {
+    if (c === 'pause') return pause('Paused. Your place is kept.');
+    if (c === 'repeat') return S.queue.length ? askConfirm() : sayThenListen(label(S.field) + '?', 'value');
+    if (c === 'skip' || c === 'back') {
+      const idx = L.FIELD[S.field].index;
+      const to = c === 'skip' ? (idx + 1) % L.FIELDS.length : (idx + L.FIELDS.length - 1) % L.FIELDS.length;
+      S.queue = S.queue.filter((q) => q.field !== S.field);
+      S.field = L.FIELDS[to].key;
+      if (S.queue.length) return askConfirm();
+      return sayThenListen(label(S.field) + '.', 'value');
+    }
+  }
+
+  /* ---------------- user actions ---------------- */
+  function micTap() {
+    unlockAudio();
+    if (S.phase === 'listening-value' || S.phase === 'listening-confirm' || S.phase === 'speaking') return pause('Stopped. Your place is kept.');
+    if (!SR) { S.error = 'Voice recognition is not available in this browser. Type the number, or use the microphone on the iPad keyboard.'; render(); return; }
+    if (S.micBlocked) { render(); return; }
+    S.error = ''; S.handsFree = true; S.misses = 0; S.unclear = 0;
+    if (S.queue.length) {                          // resume: ask the waiting value again
+      if (S.phase === 'confirm' && !db.settings.auto) return askConfirm();
+      return listen('confirm');
+    }
+    listen('value');
+  }
+  function goField(k) {
+    S.epoch++; abortEar(); hush();
+    const dropped = S.queue.length;
+    S.queue = []; S.handsFree = false; S.phase = 'idle'; S.field = k; S.heard = '';
+    S.status = dropped ? 'Unconfirmed value dropped (it was never saved).' : '';
+    render();
+  }
+  function goOpening(id) {
+    S.epoch++; abortEar(); hush();
+    S.queue = []; S.handsFree = false; S.phase = 'idle'; S.heard = ''; S.status = '';
+    db.current.openingId = id;
+    S.field = L.nextUnconfirmed(opening().values, L.FIELDS.length - 1) || 'wTop';
+    persist(); render();
+  }
+  function persist() {
+    const ok = Store.save(db);
+    storageOk = ok;
+    if (!ok) { S.error = 'Could not save to this iPad. Download a backup now.'; render(); }
+    return ok;
+  }
+
+  /* ---------------- rendering ---------------- */
+  function render() {
+    const s = survey(), op = opening(), vals = op.values;
+    $('surveyName').textContent = s.name;
+    $('openings').innerHTML = s.openings.map((o) => {
+      const n = L.FIELDS.filter((f) => L.confirmedValue(o.values, f.key) !== null).length;
+      return `<button data-op="${esc(o.id)}" aria-current="${o.id === op.id}">${esc(o.label)} <small>${esc(L.CONTEXTS[o.context].label)} · ${n}/8</small></button>`;
+    }).join('') + '<button data-op="__add">+ Add</button>';
+    $('ctxChip').textContent = L.CONTEXTS[op.context].label + (op.kind === 'door' ? ' · door' : ' · window');
+    $('opLabel').textContent = op.label;
+    const done = L.FIELDS.filter((f) => L.confirmedValue(vals, f.key) !== null).length;
+    $('prog').textContent = done + ' of 8 confirmed';
+
+    const pend = S.queue[0];
+    $('pills').innerHTML = L.FIELDS.map((f, i) => {
+      const v = L.confirmedValue(vals, f.key);
+      const q = S.queue.find((x) => x.field === f.key);
+      const cls = ['pill', v !== null ? 'done' : '', q ? 'pend' : '', (i === 3 || i === 6) ? '' : ''].join(' ');
+      return `<button class="${cls}" data-field="${f.key}" aria-current="${f.key === S.field}" aria-label="${esc(f.label)}"><small>${esc(f.short)}</small><b>${q ? L.fmt(q.value) + '?' : L.fmt(v)}</b></button>`;
+    }).join('');
+
+    $('fieldName').textContent = label(S.field);
+    const big = $('bigValue'), saved = L.confirmedValue(vals, S.field);
+    const mine = pend && pend.field === S.field ? pend : null;
+    if (mine) { big.className = 'big num pending'; big.innerHTML = `${L.fmt(mine.value)}<span class="unit">mm?</span>`; }
+    else if (saved !== null) { big.className = 'big num'; big.innerHTML = `${L.fmt(saved)}<span class="unit">mm</span>`; }
+    else { big.className = 'big num empty'; big.innerHTML = '—'; }
+    let sub = '';
+    if (mine) sub = saved !== null ? `Not saved yet. ${L.fmt(saved)} mm stays saved until you say yes.` : 'Not saved yet — say yes or tap Yes, save.';
+    else if (saved !== null) sub = 'Saved. Say a new number to change it.';
+    else sub = 'Not measured yet.';
+    if (mine && L.unusual(mine.field, mine.value)) sub = 'Unusual size — check it. ' + sub;
+    $('sub').textContent = sub;
+
+    const st = $('status'), stT = $('statusText');
+    st.className = 'status ' + (S.phase.startsWith('listening') ? 'listening' : S.phase === 'speaking' ? 'speaking' : '');
+    const phaseText = {
+      'listening-value': 'Listening… say ' + label(S.field).toLowerCase(),
+      'listening-confirm': 'Listening… yes or no?',
+      speaking: 'Reading back…',
+      confirm: 'Correct? Say yes or no, or tap.',
+      idle: SR && !S.micBlocked ? 'Tap the mic and say the measurement' : 'Type the measurement'
+    }[S.phase];
+    stT.textContent = S.status && (S.phase === 'idle' || S.phase === 'confirm') ? S.status : phaseText;
+    renderHeard(false);
+    $('err').hidden = !S.error; $('errText').textContent = S.error;
+
+    const mic = $('mic'), on = S.phase !== 'idle' && S.phase !== 'confirm';
+    mic.setAttribute('aria-pressed', String(on));
+    mic.setAttribute('aria-label', on ? 'Stop listening' : 'Start listening');
+    mic.disabled = !SR || S.micBlocked;
+    $('micLabel').textContent = !SR || S.micBlocked ? 'Voice off' : on ? 'Tap to stop' : (S.queue.length ? 'Tap to answer' : 'Tap to speak');
+    $('yesBtn').disabled = !pend; $('noBtn').disabled = !pend;
+    $('queue').textContent = S.queue.length > 1 ? 'Also to check: ' + S.queue.slice(1).map((q) => L.FIELD[q.field].short + ' ' + L.fmt(q.value)).join(' · ') : '';
+
+    $('drawing').innerHTML = drawing(op, { current: S.field, queue: S.queue });
+    $('drawNote').textContent = L.CONTEXTS[op.context].note;
+    renderWorkshop(op);
+    renderHistory(s, op);
+  }
+  function renderHeard(live) {
+    const h = $('heard');
+    if (!S.heard) { h.innerHTML = '<span style="opacity:.7">What I hear shows here.</span>'; return; }
+    h.innerHTML = (live ? 'Hearing ' : 'Heard ') + '<q></q>';
+    h.querySelector('q').textContent = S.heard;
+  }
+  function renderWorkshop(op) {
+    const w = L.workshop(op.values);
+    const el = $('wsValue');
+    el.className = 'ws num' + (w.width.ok && w.height.ok ? '' : ' incomplete');
+    el.innerHTML = `${w.width.ok ? L.fmt(w.width.value) : '—'} × ${w.height.ok ? L.fmt(w.height.value) : '—'}<span class="unit">mm</span>`;
+    $('wsCtx').textContent = L.CONTEXTS[op.context].label.toLowerCase() + ' · ' + op.label;
+    const row = (name, side, allowKey) => {
+      if (side.ok) return `<li>${name}: smallest <b>${L.fmt(side.min)}</b> (${esc(L.FIELD[side.minKey].short.toLowerCase())}) − allowance <b>${L.fmt(side.allowance)}</b> = <b>${L.fmt(side.value)}</b></li>`;
+      return `<li>${name}: waiting for ${side.missing.map((k) => esc(label(k).toLowerCase())).join(', ')}</li>`;
+    };
+    let html = row('Width', w.width) + row('Height', w.height);
+    if (w.width.spread !== null && w.width.spread > 6) html += `<li class="warn">Widths differ by ${L.fmt(w.width.spread)} mm — check for bow or out of square.</li>`;
+    if (w.height.spread !== null && w.height.spread > 6) html += `<li class="warn">Heights differ by ${L.fmt(w.height.spread)} mm — check the head and cill.</li>`;
+    $('wsCalc').innerHTML = html;
+  }
+  function renderHistory(s, op) {
+    const items = s.history.filter((h) => h.openingId === op.id).slice(-15).reverse();
+    $('hist').innerHTML = items.length ? items.map((h) => {
+      const t = new Date(h.t).toLocaleTimeString('en-IE', { hour: '2-digit', minute: '2-digit' });
+      return `<li><time>${esc(t)}</time><span>${esc(label(h.field))} <b class="num">${L.fmt(h.value)}</b>${h.prev !== null && h.prev !== undefined ? ` <span class="via">was ${L.fmt(h.prev)}</span>` : ''}</span><span class="via">${esc(h.via || '')}</span></li>`;
+    }).join('') : '<li class="empty-note">Nothing confirmed yet.</li>';
+  }
+
+  /* ---------------- drawing ---------------- */
+  function drawing(op, opt) {
+    const door = op.kind === 'door';
+    const R = door ? { x: 100, y: 22, w: 160, h: 336 } : { x: 46, y: 40, w: 268, h: 300 };
+    const vals = op.values, cur = opt && opt.current, queue = (opt && opt.queue) || [];
+    const ink = 'var(--ink)', tape = '#c79f00', mute = 'var(--line)';
+    const st = (k) => {
+      const q = queue.find((x) => x.field === k), v = L.confirmedValue(vals, k);
+      const color = k === cur ? tape : v !== null ? ink : 'var(--mute)';
+      const text = q ? L.fmt(q.value) + '?' : v !== null ? L.fmt(v) : L.FIELD[k].short;
+      return { color, text, wdt: k === cur ? 3.5 : v !== null ? 2 : 1.4, dash: v === null && k !== cur ? '5 5' : '' };
+    };
+    const lbl = (x, y, s, rot) => `<text x="${x}" y="${y}" ${rot ? `transform="rotate(-90 ${x} ${y})"` : ''} text-anchor="middle" dominant-baseline="central" font-family="Barlow Condensed, sans-serif" font-weight="700" font-size="${s.text.length > 6 ? 15 : 18}" fill="${s.color}" stroke="var(--paper)" stroke-width="7" paint-order="stroke">${esc(s.text)}</text>`;
+    let g = '';
+    g += `<defs><marker id="ar" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 1L9 5L0 9z" fill="context-stroke"/></marker></defs>`;
+    g += `<rect x="${R.x}" y="${R.y}" width="${R.w}" height="${R.h}" fill="none" stroke="${ink}" stroke-width="3" rx="2"/>`;
+    g += `<rect x="${R.x + 12}" y="${R.y + 12}" width="${R.w - 24}" height="${R.h - 24}" fill="${door ? 'none' : 'color-mix(in srgb, var(--teal) 6%, transparent)'}" stroke="${mute}" stroke-width="1.5"/>`;
+    if (door) g += `<circle cx="${R.x + R.w - 26}" cy="${R.y + R.h * 0.55}" r="5" fill="none" stroke="${mute}" stroke-width="2"/>`;
+    const ws = [['wTop', 0.13], ['wMid', 0.5], ['wBot', 0.87]];
+    ws.forEach(([k, f]) => {
+      const y = R.y + R.h * f, s = st(k);
+      g += `<line x1="${R.x + 4}" y1="${y}" x2="${R.x + R.w - 4}" y2="${y}" stroke="${s.color}" stroke-width="${s.wdt}" ${s.dash ? `stroke-dasharray="${s.dash}"` : ''} marker-start="url(#ar)" marker-end="url(#ar)"/>`;
+    });
+    const hs = [['hL', 0.13, 0.31], ['hC', 0.5, 0.69], ['hR', 0.87, 0.31]];
+    hs.forEach(([k, f]) => {
+      const x = R.x + R.w * f, s = st(k);
+      g += `<line x1="${x}" y1="${R.y + 4}" x2="${x}" y2="${R.y + R.h - 4}" stroke="${s.color}" stroke-width="${s.wdt}" ${s.dash ? `stroke-dasharray="${s.dash}"` : ''} marker-start="url(#ar)" marker-end="url(#ar)"/>`;
+    });
+    ws.forEach(([k, f]) => { g += lbl(R.x + R.w * (k === 'wMid' ? 0.31 : 0.5), R.y + R.h * f, st(k), false); });
+    hs.forEach(([k, f, fy]) => { g += lbl(R.x + R.w * f, R.y + R.h * fy, st(k), true); });
+    return g;
+  }
+
+  /* ---------------- drawer: openings, surveys, backups, settings ---------------- */
+  function openDrawer() { S.epoch++; abortEar(); hush(); S.handsFree = false; S.phase = S.queue.length ? 'confirm' : 'idle'; fillDrawer(); $('scrim').hidden = false; render(); }
+  function closeDrawer() { $('scrim').hidden = true; render(); }
+  function fillDrawer() {
+    const s = survey(), op = opening();
+    $('opName').value = op.label; $('opKind').value = op.kind; $('opCtx').value = op.context; $('opNotes').value = op.notes || '';
+    const measured = Object.keys(op.values).length > 0;
+    $('opCtx').disabled = measured;
+    $('ctxNote').textContent = measured ? `Measured as ${L.CONTEXTS[op.context].label.toLowerCase()}. To measure the frame or leaf too, add a separate entry so the sizes never mix.` : L.CONTEXTS[op.context].note + '.';
+    $('surveyList').innerHTML = db.surveys.slice().sort((a, b) => b.updatedAt - a.updatedAt).map((x) => `<li class="${x.id === s.id ? 'cur' : ''}"><span>${esc(x.name)}<br><small>${esc(x.address || '')} ${x.openings.length} openings · ${esc(new Date(x.updatedAt).toLocaleDateString('en-IE'))}</small></span><button class="btn" data-open="${esc(x.id)}">Open</button><button class="btn danger" data-del="${esc(x.id)}" aria-label="Delete ${esc(x.name)}">Delete</button></li>`).join('');
+    $('svName').value = ''; $('svAddr').value = '';
+    $('setLang').value = db.settings.lang; $('setRate').value = db.settings.rate; $('setVoice').checked = db.settings.voice; $('setAuto').checked = db.settings.auto;
+    $('voiceInfo').textContent = (SR ? 'Voice recognition: available (Safari sends audio to Apple’s free dictation service; needs signal). ' : 'Voice recognition: not available in this browser. ') + (window.speechSynthesis ? 'Read-back: built-in iPad voice, works offline.' : 'Read-back: not available.');
+  }
+  function ask(text) {
+    return new Promise((resolve) => {
+      $('modalText').textContent = text; $('modal').hidden = false;
+      const done = (v) => { $('modal').hidden = true; $('modalYes').onclick = $('modalNo').onclick = null; resolve(v); };
+      $('modalYes').onclick = () => done(true); $('modalNo').onclick = () => done(false);
+    });
+  }
+  let toastT = null;
+  function toast(t) { const el = $('toast'); el.textContent = t; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { el.hidden = true; }, 2200); }
+  function change(fn, failMsg) {
+    const before = JSON.stringify(db);
+    fn();
+    if (!Store.save(db)) { db = JSON.parse(before); S.error = failMsg || 'Could not save that change.'; render(); return false; }
+    return true;
+  }
+  function backupJson() { return JSON.stringify({ app: 'measure-sitebook', version: 1, exportedAt: new Date().toISOString(), surveys: db.surveys }, null, 1); }
+  function download() {
+    try {
+      const blob = new Blob([backupJson()], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = 'site-book-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      toast('Backup ready — choose where to save it');
+    } catch (e) { S.error = 'Download did not start. Use Copy backup and paste it into Notes.'; render(); }
+  }
+  function importBackup(text) {
+    let obj; try { obj = JSON.parse(text); } catch (e) { S.error = 'That file is not a Site book backup.'; render(); return; }
+    const r = L.validateBackup(obj);
+    if (!r.ok) { S.error = 'Backup not restored: ' + r.errors.join('; '); render(); return; }
+    let added = 0, same = 0;
+    const ok = change(() => {
+      r.surveys.forEach((sv) => {
+        const existing = db.surveys.find((x) => x.id === sv.id);
+        if (existing && JSON.stringify(existing.openings) === JSON.stringify(sv.openings)) { same++; return; }
+        if (!sv.id || existing) { sv.id = uid(); if (existing) sv.name += ' (restored)'; }
+        sv.openings.forEach((o) => { if (!o.id || findOpening(o.id)) o.id = uid(); });
+        if (!sv.openings.length) sv.openings.push(newOpening(1));
+        db.surveys.push(sv); added++;
+      });
+    }, 'Restore failed: not enough storage. Nothing changed.');
+    if (ok) { toast(`Restored ${added} survey${added === 1 ? '' : 's'}${same ? `, ${same} already here` : ''}`); fillDrawer(); render(); }
+  }
+  function printSurvey() {
+    const s = survey();
+    const sheets = s.openings.map((o) => {
+      const w = L.workshop(o.values);
+      const rows = L.FIELDS.map((f) => { const v = L.confirmedValue(o.values, f.key); return `<tr><td>${esc(f.label)}</td><td class="n">${v === null ? 'not confirmed' : L.fmt(v) + ' mm'}</td></tr>`; }).join('');
+      const ws = (side) => side.ok ? L.fmt(side.value) : '—';
+      return `<section class="psheet"><svg viewBox="0 0 360 380">${drawing(o, {})}</svg><div><h2>${esc(o.label)} — ${esc(L.CONTEXTS[o.context].label)} (${o.kind})</h2><table>${rows}<tr><th>Overall workshop size</th><th class="n" style="text-align:right">${ws(w.width)} × ${ws(w.height)} mm</th></tr></table>${o.notes ? `<p>${esc(o.notes)}</p>` : ''}<p style="font-size:11px">Smallest confirmed width/height minus its total allowance once. Overall size, not component cutting lengths.${w.width.ok && w.height.ok ? '' : ' INCOMPLETE — missing values.'}</p></div></section>`;
+    }).join('');
+    $('print').innerHTML = `<div class="phead"><h1>${esc(s.name)}</h1><div>${esc([s.address, new Date().toLocaleString('en-IE')].filter(Boolean).join(' · '))}</div></div>${sheets}`;
+    closeDrawer();
+    setTimeout(() => window.print(), 150);
+  }
+
+  /* ---------------- events ---------------- */
+  $('mic').addEventListener('click', micTap);
+  $('yesBtn').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); hush(); if (S.queue[0]) commit(S.queue[0]); });
+  $('noBtn').addEventListener('click', () => {
+    S.epoch++; abortEar(); hush();
+    const p = S.queue.shift(); if (!p) return;
+    S.field = p.field; S.handsFree = false; S.phase = S.queue.length ? 'confirm' : 'idle';
+    S.status = 'Not saved. Say or type the right number.'; render(); $('typed').focus();
+  });
+  $('typedForm').addEventListener('submit', (e) => {
+    e.preventDefault(); unlockAudio();
+    const t = $('typed').value.trim(); if (!t) return;
+    S.epoch++; abortEar(); hush(); S.handsFree = false;
+    const u = L.parseUtterance(t, { field: S.field });
+    if (!u.items.length) { S.status = 'No number in “' + t.slice(0, 30) + '”.'; render(); return; }
+    $('typed').value = '';
+    handleValue([t], 'typed');
+  });
+  $('repeatBtn').addEventListener('click', () => { unlockAudio(); S.epoch++; abortEar(); if (S.queue.length) askConfirm(); else speak(label(S.field) + '.').then(() => { S.phase = 'idle'; render(); }); });
+  $('skipBtn').addEventListener('click', () => { const i = L.FIELD[S.field].index; goField(L.FIELDS[(i + 1) % 8].key); });
+  $('backBtn').addEventListener('click', () => { const i = L.FIELD[S.field].index; goField(L.FIELDS[(i + 7) % 8].key); });
+  $('errClose').addEventListener('click', () => { S.error = ''; render(); });
+  $('pills').addEventListener('click', (e) => { const b = e.target.closest('[data-field]'); if (b) goField(b.dataset.field); });
+  $('openings').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-op]'); if (!b) return;
+    if (b.dataset.op === '__add') { const s = survey(); const o = newOpening(s.openings.length + 1); if (change(() => s.openings.push(o))) goOpening(o.id); return; }
+    goOpening(b.dataset.op);
+  });
+  $('surveyBtn').addEventListener('click', openDrawer);
+  $('dClose').addEventListener('click', closeDrawer);
+  $('scrim').addEventListener('click', (e) => { if (e.target === $('scrim')) closeDrawer(); });
+  $('opName').addEventListener('change', () => { const v = $('opName').value.trim(); if (v) change(() => { opening().label = v; }); render(); });
+  $('opKind').addEventListener('change', () => { change(() => { opening().kind = $('opKind').value; }); render(); });
+  $('opCtx').addEventListener('change', () => { if (!Object.keys(opening().values).length) change(() => { opening().context = $('opCtx').value; }); fillDrawer(); render(); });
+  $('opNotes').addEventListener('change', () => { change(() => { opening().notes = $('opNotes').value; }); });
+  $('opAdd').addEventListener('click', () => { const s = survey(); const o = newOpening(s.openings.length + 1); if (change(() => s.openings.push(o))) { goOpening(o.id); fillDrawer(); } });
+  $('opAddCtx').addEventListener('click', () => {
+    const s = survey(), cur = opening();
+    const nextCtx = cur.context === 'opening' ? 'frame' : cur.context === 'frame' ? (cur.kind === 'door' ? 'leaf' : 'opening') : 'opening';
+    const o = newOpening(0, { label: cur.label, kind: cur.kind, context: nextCtx });
+    if (change(() => s.openings.splice(s.openings.indexOf(cur) + 1, 0, o))) { goOpening(o.id); fillDrawer(); }
+  });
+  $('opDel').addEventListener('click', async () => {
+    const s = survey(), o = opening();
+    if (!(await ask(`Delete ${o.label} (${L.CONTEXTS[o.context].label.toLowerCase()})? Its measurements will be gone. This cannot be undone.`))) return;
+    if (change(() => { s.openings = s.openings.filter((x) => x.id !== o.id); if (!s.openings.length) s.openings.push(newOpening(1)); db.current.openingId = s.openings[0].id; })) { goOpening(s.openings[0].id); fillDrawer(); }
+  });
+  $('svNew').addEventListener('click', () => {
+    const s = newSurvey($('svName').value.trim(), $('svAddr').value.trim());
+    if (change(() => { db.surveys.push(s); db.current = { surveyId: s.id, openingId: s.openings[0].id }; })) { goOpening(s.openings[0].id); fillDrawer(); }
+  });
+  $('surveyList').addEventListener('click', async (e) => {
+    const o = e.target.closest('[data-open]'), d = e.target.closest('[data-del]');
+    if (o) { const s = db.surveys.find((x) => x.id === o.dataset.open); db.current.surveyId = s.id; goOpening(s.openings[0].id); fillDrawer(); }
+    if (d) {
+      const s = db.surveys.find((x) => x.id === d.dataset.del);
+      if (!(await ask(`Delete survey “${s.name}” and all its openings? This cannot be undone. Download a backup first if unsure.`))) return;
+      if (change(() => {
+        db.surveys = db.surveys.filter((x) => x.id !== s.id);
+        if (!db.surveys.length) db.surveys.push(newSurvey());
+        if (db.current.surveyId === s.id) db.current = { surveyId: db.surveys[0].id, openingId: db.surveys[0].openings[0].id };
+      })) { goOpening(db.current.openingId); fillDrawer(); }
+    }
+  });
+  $('pdfBtn').addEventListener('click', printSurvey);
+  $('expBtn').addEventListener('click', download);
+  $('copyBtn').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(backupJson()); toast('Backup copied — paste it into Notes or an email'); }
+    catch (e) { S.error = 'Copy was blocked. Use Download backup instead.'; render(); }
+  });
+  $('impFile').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0]; if (!f) return;
+    const r = new FileReader(); r.onload = () => importBackup(String(r.result)); r.readAsText(f); e.target.value = '';
+  });
+  $('setLang').addEventListener('change', () => { change(() => { db.settings.lang = $('setLang').value; }); pickVoice(); });
+  $('setRate').addEventListener('change', () => { change(() => { db.settings.rate = Number($('setRate').value); }); });
+  $('setVoice').addEventListener('change', () => { change(() => { db.settings.voice = $('setVoice').checked; }); });
+  $('setAuto').addEventListener('change', () => { change(() => { db.settings.auto = $('setAuto').checked; }); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && (S.phase === 'listening-value' || S.phase === 'listening-confirm' || S.phase === 'speaking')) pause('Paused while the app was in the background. Your place is kept.');
+  });
+
+  if (!storageOk) S.error = 'This browser is not keeping data (private browsing?). Measurements will not survive a reload.';
+  render();
+}

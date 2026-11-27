@@ -1,0 +1,180 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const L = require('../logic.js');
+
+const n = (t) => L.parseNumbers(t);
+
+test('plain numerals from Safari', () => {
+  assert.deepEqual(n('1200'), [1200]);
+  assert.deepEqual(n('1,200 mm'), [1200]);
+  assert.deepEqual(n('1200mm'), [1200]);
+  assert.deepEqual(n('1200 millimetres'), [1200]);
+  assert.deepEqual(n('It is 1198.'), [1198]);
+  assert.deepEqual(n('0'), [0]);
+  assert.deepEqual(n('5'), [5]);
+  assert.deepEqual(n('1200.5'), [1200.5]);
+});
+
+test('number words', () => {
+  assert.deepEqual(n('twelve hundred'), [1200]);
+  assert.deepEqual(n('one thousand two hundred and ten'), [1210]);
+  assert.deepEqual(n('a thousand and five'), [1005]);
+  assert.deepEqual(n('two thousand one hundred'), [2100]);
+  assert.deepEqual(n('nine hundred ninety-five'), [995]);
+  assert.deepEqual(n('twelve hundred and five'), [1205]);
+  assert.deepEqual(n('zero'), [0]);
+  assert.deepEqual(n('nought'), [0]);
+  assert.deepEqual(n('ten'), [10]);
+  assert.deepEqual(n('fifteen'), [15]);
+});
+
+test('builder shorthand and digit-by-digit', () => {
+  assert.deepEqual(n('twelve ten'), [1210]);
+  assert.deepEqual(n('twelve oh five'), [1205]);
+  assert.deepEqual(n('one two one zero'), [1210]);
+  assert.deepEqual(n('nine fifty'), [950]);
+  assert.deepEqual(n('twenty one ten'), [2110]);
+  assert.deepEqual(n('12 10'), [1210]);
+});
+
+test('accent-style mishearings', () => {
+  assert.deepEqual(n('one tousand two hundret'), [1200]);
+  assert.deepEqual(n('tree hundred'), [300]);
+  assert.deepEqual(n('twelve hundred and tree'), [1203]);
+  assert.deepEqual(n('tirteen hundred'), [1300]);
+});
+
+test('"to"/"for" next to numerals are words, not numbers', () => {
+  assert.deepEqual(n('top width to 1200'), [1200]);
+  assert.deepEqual(n('for 1200'), [1200]);
+});
+
+test('decimal', () => {
+  assert.deepEqual(n('twelve hundred point five'), [1200.5]);
+});
+
+test('unnamed number goes to the current field', () => {
+  const u = L.parseUtterance('1200', { field: 'wTop' });
+  assert.deepEqual(u.items.map((x) => [x.field, x.value]), [['wTop', 1200]]);
+});
+
+test('named measurements queue in order', () => {
+  const u = L.parseUtterance('top 1200 middle 1205 bottom 1198', { field: 'wTop' });
+  assert.deepEqual(u.items.map((x) => [x.field, x.value]), [['wTop', 1200], ['wMid', 1205], ['wBot', 1198]]);
+});
+
+test('named with dimension words and mishearings', () => {
+  const u = L.parseUtterance('left height 2100, centre height 2095 and right height 2102', { field: 'hL' });
+  assert.deepEqual(u.items.map((x) => [x.field, x.value]), [['hL', 2100], ['hC', 2095], ['hR', 2102]]);
+  const v = L.parseUtterance('button with twelve oh five', { field: 'wTop' });
+  assert.deepEqual(v.items.map((x) => [x.field, x.value]), [['wBot', 1205]]);
+  const w = L.parseUtterance('middle height 2000', { field: 'wTop' });
+  assert.deepEqual(w.items.map((x) => [x.field, x.value]), [['hC', 2000]]);
+});
+
+test('allowances: named, zero, ambiguous', () => {
+  let u = L.parseUtterance('width allowance 10', { field: 'wTop' });
+  assert.deepEqual(u.items.map((x) => [x.field, x.value]), [['aW', 10]]);
+  u = L.parseUtterance('height allowance zero', { field: 'wTop' });
+  assert.deepEqual(u.items.map((x) => [x.field, x.value]), [['aH', 0]]);
+  u = L.parseUtterance('allowance for height 5', { field: 'wTop' });
+  assert.deepEqual(u.items.map((x) => [x.field, x.value]), [['aH', 5]]);
+  u = L.parseUtterance('allowance 10', { field: 'wTop' });
+  assert.equal(u.items.length, 0);
+  assert.equal(u.ambiguous, true);
+  u = L.parseUtterance('allowance 10', { field: 'aW' });
+  assert.deepEqual(u.items.map((x) => [x.field, x.value]), [['aW', 10]]);
+});
+
+test('commands only when no number', () => {
+  assert.equal(L.parseUtterance('skip', { field: 'wTop' }).command, 'skip');
+  assert.equal(L.parseUtterance('stop', { field: 'wTop' }).command, 'pause');
+  assert.equal(L.parseUtterance('say again', { field: 'wTop' }).command, 'repeat');
+  assert.equal(L.parseUtterance('next 1200', { field: 'wTop' }).command, null);
+});
+
+test('confirm replies', () => {
+  const p = { field: 'wTop', value: 1200 };
+  for (const t of ['yes', 'Yeah', 'yep', 'correct', "that's right", 'ok', 'grand', 'taip', 'Yes 1200'])
+    assert.equal(L.parseConfirm(t, p).intent, 'yes', t);
+  for (const t of ['no', 'nope', 'wrong', 'ne'])
+    assert.equal(L.parseConfirm(t, p).intent, 'no', t);
+  assert.deepEqual(L.parseConfirm("no, it's 1210", p), { intent: 'correct', value: 1210 });
+  assert.deepEqual(L.parseConfirm('no twelve ten', p), { intent: 'correct', value: 1210 });
+  assert.deepEqual(L.parseConfirm('1210', p), { intent: 'correct', value: 1210 });
+  assert.deepEqual(L.parseConfirm('yes 1210', p), { intent: 'correct', value: 1210 });
+  assert.deepEqual(L.parseConfirm('no top is 1205', p), { intent: 'correct', value: 1205 });
+  assert.equal(L.parseConfirm('not sure', p).intent, 'unclear');
+  assert.equal(L.parseConfirm('mmm', p).intent, 'unclear');
+  assert.equal(L.parseConfirm('say again', p).intent, 'command');
+  assert.equal(L.parseConfirm('no middle is 1205', p).intent, 'named');
+});
+
+test('zero needs its own confirmation like any number', () => {
+  const p = { field: 'aW', value: 0 };
+  assert.equal(L.parseConfirm('yes', p).intent, 'yes');
+  assert.deepEqual(L.parseConfirm('no 5', p), { intent: 'correct', value: 5 });
+});
+
+test('read-back is short', () => {
+  assert.equal(L.readback('wTop', 1200), 'Top width, 1200 millimetres. Correct?');
+  assert.equal(L.readback('aW', 0), 'Width allowance, 0 millimetres. Correct?');
+  assert.match(L.readback('wTop', 12), /^Check this\./);
+  assert.equal(L.readback('hC', 2095.5), 'Centre height, 2095 point 5 millimetres. Correct?');
+});
+
+const conf = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { value: v, confirmed: true }]));
+
+test('workshop size = smallest confirmed minus allowance once', () => {
+  const w = L.workshop(conf({ wTop: 1200, wMid: 1198, wBot: 1205, hL: 2100, hC: 2095, hR: 2102, aW: 10, aH: 5 }));
+  assert.equal(w.width.value, 1188);
+  assert.equal(w.width.minKey, 'wMid');
+  assert.equal(w.height.value, 2090);
+  assert.equal(w.width.spread, 7);
+});
+
+test('missing allowance never defaults to zero', () => {
+  const w = L.workshop(conf({ wTop: 1200, wMid: 1198, wBot: 1205 }));
+  assert.equal(w.width.ok, false);
+  assert.equal(w.width.value, null);
+  assert.deepEqual(w.width.missing, ['aW']);
+});
+
+test('zero allowance is allowed once confirmed', () => {
+  const w = L.workshop(conf({ wTop: 1200, wMid: 1198, wBot: 1205, aW: 0 }));
+  assert.equal(w.width.value, 1198);
+});
+
+test('unconfirmed values do not count', () => {
+  const v = conf({ wTop: 1200, wMid: 1198, aW: 10 });
+  v.wBot = { value: 900, confirmed: false };
+  const w = L.workshop(v);
+  assert.equal(w.width.ok, false);
+  assert.deepEqual(w.width.missing, ['wBot']);
+});
+
+test('next unconfirmed field wraps and ends', () => {
+  assert.equal(L.nextUnconfirmed({}, 0), 'wMid');
+  assert.equal(L.nextUnconfirmed(conf({ wMid: 1, wBot: 1, hL: 1, hC: 1, hR: 1, aW: 1, aH: 1 }), 0), 'wTop');
+  assert.equal(L.nextUnconfirmed(conf({ wTop: 1, wMid: 1, wBot: 1, hL: 1, hC: 1, hR: 1, aW: 1, aH: 1 }), 0), null);
+});
+
+test('confirmValue rejects junk and does not mutate', () => {
+  const v = {};
+  const out = L.confirmValue(v, 'wTop', 1200);
+  assert.equal(v.wTop, undefined);
+  assert.equal(out.wTop.value, 1200);
+  assert.throws(() => L.confirmValue(v, 'wTop', NaN));
+  assert.throws(() => L.confirmValue(v, 'wTop', -1));
+  assert.throws(() => L.confirmValue(v, 'nope', 1));
+});
+
+test('backup validation keeps good data and drops junk', () => {
+  const r = L.validateBackup({ surveys: [{ id: 's1', name: 'Job', openings: [{ id: 'o1', label: 'W1', context: 'frame', values: { wTop: { value: 1200, confirmed: true }, bad: { value: 1 }, wMid: { value: 'x' } } }] }] });
+  assert.equal(r.ok, true);
+  assert.deepEqual(Object.keys(r.surveys[0].openings[0].values), ['wTop']);
+  assert.equal(r.surveys[0].openings[0].context, 'frame');
+  assert.equal(L.validateBackup({}).ok, false);
+});

@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en-IE">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#183b3b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Site book">
+<title>Measure — Site book</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/*
+VOICE  plain, site-ready, big and calm: a tool used with dusty hands
+IDEA   a joiner's site book page beside a yellow tape measure
+PICTURE the live elevation drawing with the six dimension lines
+COLOUR deep teal #183b3b field, tape yellow #f5c400 accent, paper white
+TYPE   Barlow Condensed for numbers and titles, Barlow for text
+*/
+:root{color-scheme:light dark;
+--teal:#183b3b;--teal2:#21504f;--tape:#f5c400;--tapeInk:#2a2300;
+--bg:light-dark(#eef1ef,#0d1716);--paper:light-dark(#ffffff,#15211f);--ink:light-dark(#152524,#e6eeec);
+--mute:light-dark(#5b6b69,#9db0ad);--line:light-dark(#d5dcda,#2a3a38);--ok:light-dark(#1d7a4c,#5fd39b);--bad:light-dark(#b3261e,#ff8a80)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Barlow,system-ui,-apple-system,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+.num{font-family:"Barlow Condensed",Barlow,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+:focus-visible{outline:3px solid var(--tape);outline-offset:2px}
+
+header{background:var(--teal);color:#fff;padding:calc(env(safe-area-inset-top) + 10px) max(16px,env(safe-area-inset-right)) 10px max(16px,env(safe-area-inset-left));display:flex;gap:12px;align-items:center}
+.brand{font:700 22px/1 "Barlow Condensed",sans-serif;letter-spacing:.01em;white-space:nowrap}
+.brand b{color:var(--tape);font-weight:700}
+.survey-btn{margin-left:auto;display:flex;align-items:center;gap:8px;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #ffffff40;background:#ffffff14;color:#fff;max-width:60vw}
+.survey-btn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.openings{background:var(--teal);padding:0 max(16px,env(safe-area-inset-left)) 12px;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none}
+.openings button{flex:none;min-height:44px;padding:0 16px;border-radius:22px;border:1px solid #ffffff38;background:transparent;color:#fff;font-weight:600;display:flex;align-items:center;gap:8px}
+.openings button[aria-current=true]{background:var(--tape);color:var(--tapeInk);border-color:var(--tape)}
+.openings small{font-weight:500;opacity:.75}
+
+main{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px;padding:16px max(16px,env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));max-width:1400px;margin:0 auto}
+@media(max-width:899px){main{grid-template-columns:minmax(0,1fr)}}
+
+.now{background:var(--teal);color:#fff;border-radius:18px;padding:18px;display:flex;flex-direction:column;gap:14px}
+.ctx{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:15px}
+.chip{display:inline-flex;align-items:center;min-height:28px;padding:0 10px;border-radius:14px;background:#ffffff1f;font-weight:600}
+.ctx .prog{margin-left:auto;opacity:.8}
+.pills{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px}
+@media(max-width:560px){.pills{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.pill{min-height:52px;border-radius:10px;border:1px solid #ffffff30;background:#ffffff0d;color:#fff;padding:4px 2px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.1}
+.pill small{font-size:13px;opacity:.8}
+.pill b{font:600 18px/1.1 "Barlow Condensed",sans-serif}
+.pill.done{background:#ffffff26;border-color:#ffffff55}
+.pill.pend b{color:var(--tape)}
+.pill[aria-current=true]{outline:3px solid var(--tape);outline-offset:-1px;background:#ffffff26}
+.pill.gap{margin-left:6px}
+.field-name{font:700 clamp(34px,5vw,48px)/1.05 "Barlow Condensed",sans-serif;margin:4px 0 0}
+.big{font:700 clamp(84px,13vw,132px)/.95 "Barlow Condensed",sans-serif;letter-spacing:-.01em;display:flex;align-items:baseline;gap:10px;min-height:1em}
+.big .unit{font-size:.28em;font-weight:600;opacity:.75}
+.big.pending{color:var(--tape)}
+.big.empty{opacity:.45}
+.sub{font-size:17px;opacity:.9;min-height:1.45em}
+.heard{font-size:17px;background:#00000026;border-radius:10px;padding:10px 12px;min-height:44px}
+.heard q{font-weight:600}
+.status{display:flex;align-items:center;gap:10px;font-size:18px;font-weight:600;min-height:28px}
+.dot{width:12px;height:12px;border-radius:50%;background:#ffffff55;flex:none}
+.listening .dot{background:var(--tape);animation:pulse 1s infinite}
+.speaking .dot{background:#7fe0c2}
+@keyframes pulse{50%{transform:scale(1.6);opacity:.5}}
+@media (prefers-reduced-motion:reduce){.listening .dot{animation:none}}
+.controls{display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;align-items:center}
+.mic{width:132px;height:132px;border-radius:50%;border:0;background:var(--tape);color:var(--tapeInk);display:grid;place-items:center;box-shadow:0 6px 0 #b38f00,0 10px 24px #0005;touch-action:manipulation}
+.mic:active{transform:translateY(3px);box-shadow:0 3px 0 #b38f00,0 6px 14px #0005}
+.mic svg{width:56px;height:56px}
+.mic[aria-pressed=true]{background:#fff;box-shadow:0 0 0 8px #f5c40066,0 6px 0 #c9c9c9}
+.mic:disabled{opacity:.4}
+.mic-label{display:block;font-size:13px;font-weight:600;margin-top:-2px}
+.answer{display:flex;flex-direction:column;gap:10px}
+.yn{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.yn button{min-height:60px;border-radius:12px;border:0;font:700 24px/1 "Barlow Condensed",sans-serif}
+.yes{background:#fff;color:var(--teal)}
+.no{background:#ffffff26;color:#fff;border:1px solid #ffffff55!important}
+.yn button:disabled{opacity:.35}
+.small-row{display:flex;gap:8px;flex-wrap:wrap}
+.ghost{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #ffffff45;background:transparent;color:#fff;font-weight:600}
+.typed{display:flex;gap:8px}
+.typed input{flex:1;min-height:52px;border-radius:12px;border:2px solid #ffffff40;background:#fff;color:#152524;padding:0 14px;font:600 24px "Barlow Condensed",sans-serif}
+.typed button{min-height:52px;padding:0 18px;border-radius:12px;border:0;background:#ffffff26;color:#fff;font-weight:700}
+.queue{font-size:16px;opacity:.9}
+.err{background:#fff;color:#7a1610;border-radius:12px;padding:12px 14px;font-weight:600;display:flex;gap:10px;align-items:flex-start}
+.err button{margin-left:auto;border:0;background:transparent;color:inherit;font-weight:700;min-height:32px}
+.err[hidden]{display:none}
+
+.side{display:flex;flex-direction:column;gap:16px}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:18px;padding:16px}
+.card h2{font:700 22px/1.1 "Barlow Condensed",sans-serif;margin:0 0 8px;display:flex;align-items:baseline;gap:8px}
+.card h2 small{font:500 14px Barlow,sans-serif;color:var(--mute)}
+.draw{width:100%;aspect-ratio:36/38;max-height:44vh;display:block}
+@media(min-width:600px) and (max-width:899px){.side{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}.side>.card:last-child{grid-column:1/-1}.draw{max-height:none}}
+.ws{font:700 clamp(44px,6vw,60px)/1 "Barlow Condensed",sans-serif;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.ws .unit{font-size:20px;color:var(--mute);font-weight:600}
+.ws.incomplete{color:var(--mute)}
+.calc{margin:10px 0 0;padding:0;list-style:none;display:grid;gap:4px;font-size:15px;color:var(--mute)}
+.calc b{color:var(--ink);font-weight:600}
+.warn{color:var(--bad);font-weight:600}
+.note{font-size:14px;color:var(--mute);margin:10px 0 0}
+.hist{list-style:none;margin:0;padding:0;font-size:15px}
+.hist li{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:8px;padding:7px 0;border-top:1px solid var(--line)}
+.hist li:first-child{border-top:0}
+.hist time,.hist .via{color:var(--mute);font-size:14px}
+.empty-note{color:var(--mute);font-size:15px}
+
+/* drawer & dialogs */
+.scrim{position:fixed;inset:0;background:#0008;z-index:20;display:flex;justify-content:flex-end}
+.scrim[hidden]{display:none}
+.drawer{width:min(520px,100%);height:100%;overflow-y:auto;background:var(--paper);padding:calc(env(safe-area-inset-top) + 16px) 18px calc(env(safe-area-inset-bottom) + 24px)}
+.drawer h2{font:700 26px/1.1 "Barlow Condensed",sans-serif;margin:0}
+.drawer h3{font:700 19px/1.2 "Barlow Condensed",sans-serif;margin:22px 0 8px}
+.dhead{display:flex;align-items:center;gap:10px}
+.dhead button{margin-left:auto}
+.btn{min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:var(--bg);font-weight:600}
+.btn.primary{background:var(--teal);color:#fff;border-color:var(--teal)}
+.btn.danger{color:var(--bad)}
+.list{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.list li{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:12px}
+.list li.cur{border-color:var(--teal);box-shadow:inset 4px 0 0 var(--teal)}
+.list li span{flex:1;overflow:hidden;text-overflow:ellipsis}
+.list small{color:var(--mute)}
+.form{display:grid;gap:10px}
+.form label{display:grid;gap:4px;font-size:14px;color:var(--mute);font-weight:600}
+.form input,.form select,.form textarea{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--bg);padding:8px 10px;font-size:16px;color:var(--ink)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.modal{position:fixed;inset:0;background:#0009;z-index:30;display:grid;place-items:center;padding:16px}
+.modal[hidden]{display:none}
+.modal .box{background:var(--paper);border-radius:16px;padding:18px;max-width:440px;width:100%}
+.modal p{margin:0 0 14px;font-size:17px}
+.toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--paper);padding:10px 16px;border-radius:12px;font-weight:600;z-index:40}
+.toast[hidden]{display:none}
+#print{display:none}
+
+@media print{
+  @page{size:A4;margin:12mm}
+  body{background:#fff;color:#000}
+  header,.openings,main,.scrim,.modal,.toast{display:none!important}
+  #print{display:block}
+  .psheet{break-inside:avoid;page-break-inside:avoid;border:1px solid #999;border-radius:6px;padding:10px;margin-bottom:10px;display:grid;grid-template-columns:180px 1fr;gap:12px}
+  .psheet svg{width:180px;height:190px}
+  .psheet h2{margin:0 0 4px;font:700 18px "Barlow Condensed",sans-serif}
+  .psheet table{border-collapse:collapse;width:100%;font-size:12px}
+  .psheet td,.psheet th{border-bottom:1px solid #ccc;padding:3px 4px;text-align:left}
+  .psheet td.n{text-align:right;font-variant-numeric:tabular-nums}
+  .phead{display:flex;justify-content:space-between;border-bottom:2px solid #000;margin-bottom:10px;padding-bottom:4px}
+  .phead h1{margin:0;font:700 22px "Barlow Condensed",sans-serif}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">Measure <b>—</b> Site book</div>
+  <button class="survey-btn" id="surveyBtn" aria-haspopup="dialog"><span id="surveyName">Survey</span>
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+</header>
+<nav class="openings" id="openings" aria-label="Openings"></nav>
+
+<main>
+  <section class="now" id="now" aria-label="Current measurement">
+    <div class="ctx"><span class="chip" id="ctxChip">Opening</span><span id="opLabel" style="font-weight:600"></span><span class="prog" id="prog"></span></div>
+    <div class="pills" id="pills" role="group" aria-label="Measurements"></div>
+    <div>
+      <h1 class="field-name" id="fieldName">Top width</h1>
+      <div class="big num empty" id="bigValue">—</div>
+      <div class="sub" id="sub"></div>
+    </div>
+    <div class="status" id="status" aria-live="polite"><span class="dot"></span><span id="statusText">Tap the mic and say the measurement</span></div>
+    <div class="heard" id="heard" aria-live="polite"><span class="empty-note" style="color:#ffffffaa">What I hear shows here.</span></div>
+    <div class="err" id="err" role="alert" hidden><span id="errText"></span><button id="errClose" aria-label="Dismiss">Close</button></div>
+    <div class="controls">
+      <div style="text-align:center">
+        <button class="mic" id="mic" aria-pressed="false" aria-label="Start listening">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4M8.5 21h7" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
+        </button>
+        <span class="mic-label" id="micLabel">Tap to speak</span>
+      </div>
+      <div class="answer">
+        <div class="yn"><button class="yes" id="yesBtn" disabled>Yes, save</button><button class="no" id="noBtn" disabled>No</button></div>
+        <form class="typed" id="typedForm" autocomplete="off">
+          <input id="typed" inputmode="decimal" enterkeyhint="done" placeholder="Type mm" aria-label="Type the measurement in millimetres">
+          <button type="submit">Check</button>
+        </form>
+        <div class="small-row"><button class="ghost" id="repeatBtn">Say again</button><button class="ghost" id="backBtn">Back</button><button class="ghost" id="skipBtn">Skip</button></div>
+      </div>
+    </div>
+    <div class="queue" id="queue"></div>
+  </section>
+
+  <section class="side">
+    <div class="card">
+      <h2 id="drawTitle">Drawing <small id="drawNote"></small></h2>
+      <svg class="draw" id="drawing" viewBox="0 0 360 380" role="img" aria-label="Elevation with measurements"></svg>
+    </div>
+    <div class="card" id="wsCard">
+      <h2>Overall workshop size <small id="wsCtx"></small></h2>
+      <div class="ws num incomplete" id="wsValue">— × —</div>
+      <ul class="calc" id="wsCalc"></ul>
+      <p class="note">Smallest confirmed width and height, each minus its total allowance once. This is the overall size, not component cutting lengths.</p>
+    </div>
+    <div class="card">
+      <h2>Confirmed <small>this opening, newest first</small></h2>
+      <ul class="hist" id="hist"></ul>
+    </div>
+  </section>
+</main>
+
+<div class="scrim" id="scrim" hidden>
+  <div class="drawer" role="dialog" aria-modal="true" aria-labelledby="dTitle">
+    <div class="dhead"><h2 id="dTitle">Site book</h2><button class="btn" id="dClose">Done</button></div>
+
+    <h3>This opening</h3>
+    <div class="form" id="opForm">
+      <label>Name<input id="opName" maxlength="60"></label>
+      <div class="row">
+        <label style="flex:1">Type<select id="opKind"><option value="window">Window</option><option value="door">Door</option></select></label>
+        <label style="flex:1">Measuring<select id="opCtx"><option value="opening">Opening</option><option value="frame">Frame</option><option value="leaf">Door leaf</option></select></label>
+      </div>
+      <p class="note" id="ctxNote"></p>
+      <label>Notes<textarea id="opNotes" rows="2" maxlength="500"></textarea></label>
+      <div class="row"><button class="btn" id="opAdd">Add opening</button><button class="btn" id="opAddCtx">Add frame/leaf entry for this</button><button class="btn danger" id="opDel">Delete opening</button></div>
+    </div>
+
+    <h3>Surveys</h3>
+    <ul class="list" id="surveyList"></ul>
+    <div class="form" style="margin-top:10px">
+      <label>Survey name<input id="svName" maxlength="80"></label>
+      <label>Address<input id="svAddr" maxlength="160"></label>
+      <div class="row"><button class="btn primary" id="svNew">New survey</button></div>
+    </div>
+
+    <h3>PDF and backups</h3>
+    <div class="row">
+      <button class="btn primary" id="pdfBtn">PDF of this survey</button>
+      <button class="btn" id="expBtn">Download backup</button>
+      <button class="btn" id="copyBtn">Copy backup</button>
+      <label class="btn" style="display:inline-flex;align-items:center">Restore backup<input type="file" id="impFile" accept="application/json,.json" hidden></label>
+    </div>
+    <p class="note">Surveys are kept on this iPad in this browser. Download a backup at the end of each job. Restoring adds surveys; it never overwrites one you have.</p>
+
+    <h3>Voice</h3>
+    <div class="form">
+      <label>Recognition accent<select id="setLang"><option value="en-GB">English (UK)</option><option value="en-IE">English (Ireland)</option><option value="en-US">English (US)</option></select></label>
+      <label>Read-back speed<input type="range" id="setRate" min="0.7" max="1.3" step="0.05"></label>
+      <label class="row" style="color:var(--ink)"><input type="checkbox" id="setVoice" style="min-height:24px;width:24px"> Read measurements back aloud</label>
+      <label class="row" style="color:var(--ink)"><input type="checkbox" id="setAuto" style="min-height:24px;width:24px"> Hands-free: listen for yes/no straight after read-back</label>
+      <p class="note" id="voiceInfo"></p>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="modal" hidden><div class="box" role="alertdialog" aria-modal="true"><p id="modalText"></p><div class="row" style="justify-content:flex-end"><button class="btn" id="modalNo">Cancel</button><button class="btn primary" id="modalYes">OK</button></div></div></div>
+<div class="toast" id="toast" hidden></div>
+<div id="print"></div>
+
+<script src="logic.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

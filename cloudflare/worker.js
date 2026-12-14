@@ -118,7 +118,9 @@ export default {
           .filter((x) => FIELDS.includes(x.field) && isFinite(x.value) && x.value >= 0 && x.value < 20000)
           .slice(0, 4);
         const say = intent === 'question' ? String(r.say || '').slice(0, 160) : '';
-        return json({ intent: intent === 'value' && !items.length ? 'unclear' : intent, items, say }, 200, okOrigin);
+        const reply = { intent: intent === 'value' && !items.length ? 'unclear' : intent, items, say };
+        if (request.headers.get('X-Debug') === '1') reply.raw = typeof out === 'string' ? out : JSON.stringify(out).slice(0, 2000);
+        return json(reply, 200, okOrigin);
       }
       return json({ error: 'not_found' }, 404, okOrigin);
     } catch (e) {

@@ -218,6 +218,7 @@
       : 'Cloud voice: not connected. On your PC, scan the QR code with the iPhone camera.';
     $('setEngine').value = db.settings.engine === 'phone' ? 'phone' : 'cloud';
     $('setEngine').disabled = !speechKey; $('unlinkCloud').hidden = !speechKey;
+    $('copyKey').hidden = !speechKey;
     const base = location.origin + location.pathname;
     $('linkMeasure').value = base + '#measure'; $('linkCut').value = base + '#cut';
     const vs = englishVoices();
@@ -1173,6 +1174,11 @@
     if (!speechKey) { S.error = 'Cloud voice is not connected on this phone yet. On your PC, scan the QR code with the iPhone camera, then try again.'; $('cloudInfo').textContent = S.error; render(); return; }
     unlockAudio(); S.cloudDown = false; $('cloudInfo').textContent = 'Testing cloud voice…';
     cloudSpeak('Top width, 1200 millimetres. Correct?').then(() => { toast('Cloud voice works'); $('cloudInfo').textContent = 'Cloud voice: connected and working.'; }).catch((e) => { const m = 'Cloud voice test failed: ' + (e.code === 401 ? 'key not accepted — scan the newest QR code again' : e.code === 0 ? 'no signal' : e.message); S.error = m; $('cloudInfo').textContent = m; render(); });
+  });
+  $('copyKey').addEventListener('click', async () => {
+    if (!speechKey) return;
+    try { await navigator.clipboard.writeText(speechKey); toast('Key copied — open the iPad app › Settings › Paste key'); }
+    catch (e) { S.error = 'Copy was blocked. Try again.'; render(); }
   });
   $('unlinkCloud').addEventListener('click', async () => {
     if (!(await ask('Disconnect the cloud voice on this phone? You can reconnect by scanning the QR code again.'))) return;

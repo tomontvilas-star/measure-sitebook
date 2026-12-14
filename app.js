@@ -406,11 +406,19 @@
   }
 
   function handleValue(alts, via) {
-    let pick = null, cmd = null, amb = false;
     for (const a of alts) {
       const mc = L.parseMeasureCommand(a);
       if (mc) { S.heard = a; return measureCommand(mc); }
     }
+    const text = alts[0] || '';
+    const u0 = L.parseUtterance(text, { field: S.field, mode: modeOf(opening()) });
+    if (u0.command && !u0.numbers.length) { S.heard = text; return command(u0.command); }
+    // anything the phone can't be sure of goes to the AI (when the cloud voice is connected)
+    if (cloudOn() && text && !alts.some((a) => L.isSimple(a))) return aiChat(text, 'value', alts, via);
+    return handleValueLocal(alts, via);
+  }
+  function handleValueLocal(alts, via) {
+    let pick = null, cmd = null, amb = false;
     for (const a of alts) {
       const u = L.parseUtterance(a, { field: S.field, mode: modeOf(opening()) });
       if (u.items.length) { pick = { u, a }; break; }
@@ -436,13 +444,85 @@
     if (!p) return advance();
     S.field = p.field; S.phase = 'confirm'; S.status = ''; render();
     const ep = S.epoch;
-    await speak(L.readback(p.field, p.value, p.note));
+    await speak(cloudOn() ? L.naturalConfirm(p.field, p.value, p.note) : L.readback(p.field, p.value, p.note));
     if (ep !== S.epoch || S.queue[0] !== p) return;
     S.phase = 'confirm';
     if (S.handsFree && db.settings.auto && canHear()) listen('confirm'); else render();
   }
 
   function handleConfirm(alts, via) {
+    const p = S.queue[0], text = alts[0] || '';
+    if (cloudOn() && text && !alts.some((a) => L.isSimple(a))) {
+      const c = L.parseConfirm(text, p);
+      if (c.intent === 'command') { S.heard = text; return command(c.command); }
+      return aiChat(text, 'confirm', alts, via);
+    }
+    return handleConfirmLocal(alts, via);
+  }
+  function rejectHead() {
+    const p = S.queue.shift(); if (!p) return;
+    S.field = p.field; S.unclear = 0;
+    S.status = 'Not saved.';
+    return sayThenListen(cloudOn() ? L.naturalNo(p.field) : 'OK. ' + label(p.field) + '?', 'value');
+  }
+  function unclearConfirm() {
+    S.unclear++;
+    if (S.unclear < 2 && S.handsFree) { S.status = 'Say yes or no.'; render(); return listen('confirm', true); }
+    return pause('Not sure what you said. Tap Yes or No, or tap the mic and say it.');
+  }
+
+  /* ---------------- the AI: understands loose sentences, never saves anything itself ---------------- */
+  async function aiChat(text, mode, alts, via) {
+    const ep = S.epoch;
+    S.phase = 'thinking'; S.heard = text; S.status = ''; render();
+    const op = opening(), saved = {};
+    Object.keys(L.TO_AI).forEach((k) => { const v = L.confirmedValue(op.values, k); if (v !== null) saved[L.TO_AI[k]] = v; });
+    const p = S.queue[0];
+    const state = { field: L.TO_AI[S.field] || 'left', saved };
+    if (p && L.TO_AI[p.field]) state.pending = { field: L.TO_AI[p.field], value: p.value };
+    let r;
+    try {
+      const res = await cloudFetch('/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ heard: text, state }) }, 12000);
+      r = await res.json();
+    } catch (err) {
+      if (ep !== S.epoch) return;
+      if (err.code === 429) S.error = 'Today’s free AI allowance is used up (resets at midnight, nothing charged). Simple phrases still work.';
+      else if (err.code === 401 || err.code === 403) S.error = 'AI key not accepted — scan the newest QR code.';
+      return mode === 'confirm' ? handleConfirmLocal(alts, via) : handleValueLocal(alts, via);
+    }
+    if (ep !== S.epoch) return;                    // stopped or moved on meanwhile: ignore
+    applyAi(r || {}, mode, text);
+  }
+  function applyAi(r, mode, text) {
+    S.misses = 0;
+    const op = opening(), ks = keysOf(op), md = modeOf(op);
+    switch (r.intent) {
+      case 'value': {
+        const items = (r.items || []).map((x) => ({ field: L.AI_FIELD[x.field], value: Number(x.value) }))
+          .filter((x) => x.field && ks.includes(x.field) && isFinite(x.value) && x.value >= 0 && x.value < 20000);
+        if (!items.length) return mode === 'confirm' ? unclearConfirm() : missed('value', text);
+        const fresh = items.map((it) => ({ id: uid(), openingId: op.id, mode: md, field: it.field, value: it.value, heard: text, via: 'ai' }));
+        const rest = S.queue.filter((q) => !fresh.some((f) => f.field === q.field));
+        S.queue = fresh.concat(rest);
+        return askConfirm();                       // every size is still read back and needs a yes
+      }
+      case 'yes':
+        if (S.queue[0]) return commit(S.queue[0]);
+        return S.handsFree ? listen('value') : render();
+      case 'no':
+        return S.queue[0] ? rejectHead() : missed('value', text);
+      case 'repeat':
+        return S.queue.length ? askConfirm() : sayThenListen(L.naturalPrompt(S.field), 'value');
+      case 'stop':
+        return pause('Paused. Your place is kept.');
+      case 'question':
+        return sayThenListen(r.say || 'Sorry, say that again?', mode === 'confirm' && S.queue.length ? 'confirm' : 'value');
+      default:
+        return mode === 'confirm' ? unclearConfirm() : missed('value', text);
+    }
+  }
+
+  function handleConfirmLocal(alts, via) {
     const p = S.queue[0];
     let r = { intent: 'unclear' }, heard = alts[0] || '';
     for (const a of alts) { const x = L.parseConfirm(a, p); if (x.intent !== 'unclear') { r = x; heard = a; break; } }
@@ -453,9 +533,7 @@
         S.queue[0] = Object.assign({}, p, { id: uid(), value: r.value, heard, via, note: null });
         S.unclear = 0; return askConfirm();
       case 'no':
-        S.queue.shift(); S.field = p.field; S.unclear = 0;
-        S.status = 'Not saved.';
-        return sayThenListen('OK. ' + label(p.field) + '?', 'value');
+        return rejectHead();
       case 'named': {
         const fresh = r.items.map((it) => ({ id: uid(), openingId: p.openingId, mode: p.mode, field: it.field, value: it.value, heard, via }));
         const head = fresh.find((f) => f.field === p.field) ? [] : [p];
@@ -465,9 +543,7 @@
       }
       case 'command': return command(r.command);
       default:
-        S.unclear++;
-        if (S.unclear < 2 && S.handsFree) { S.status = 'Say yes or no.'; render(); return listen('confirm', true); }
-        return pause('Not sure what you said. Tap Yes or No, or tap the mic and say it.');
+        return unclearConfirm();
     }
   }
 
@@ -505,7 +581,7 @@
       S.phase = 'idle'; render();
       const w = L.workshop(op.values, modeOf(op));
       const ep = S.epoch;
-      if (saved) await speak(op.label + ' done. Workshop size ' + L.sayNumber(w.width.value) + ' by ' + L.sayNumber(w.height.value) + '. Say cut it, or next window.');
+      if (saved) await speak((cloudOn() ? L.naturalAck() + ' ' : '') + op.label + ' done. Workshop size ' + (cloudOn() ? L.builderSay : L.sayNumber)(w.width.value) + ' by ' + (cloudOn() ? L.builderSay : L.sayNumber)(w.height.value) + '. Say cut it, or next window.');
       if (ep !== S.epoch) return;
       S.status = op.label + ' done. Say “cut it” or “next window”.';
       if (S.handsFree && saved && canHear()) { listen('value'); return; }
@@ -513,9 +589,12 @@
       return;
     }
     S.field = next;
-    if (S.handsFree && offerLast(next)) { const ep = S.epoch; if (saved) await speak('Saved.'); if (ep === S.epoch) askConfirm(); return; }
+    if (S.handsFree && offerLast(next)) { const ep = S.epoch; if (saved) await speak(cloudOn() ? L.naturalAck() : 'Saved.'); if (ep === S.epoch) askConfirm(); return; }
     render();
-    if (S.handsFree) return sayThenListen((saved ? 'Saved. ' : '') + label(next) + '.', 'value');
+    if (S.handsFree) {
+      if (cloudOn()) return sayThenListen((saved ? L.naturalAck() + ' ' : '') + L.naturalPrompt(next), 'value');
+      return sayThenListen((saved ? 'Saved. ' : '') + label(next) + '.', 'value');
+    }
     S.phase = 'idle'; render();
   }
 

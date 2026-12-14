@@ -255,3 +255,30 @@ test('saw phrases', () => {
   assert.equal(p('stop').cmd, 'stop');
   assert.equal(p('blah blah').cmd, 'none');
 });
+
+test('builder-style numbers', () => {
+  assert.equal(L.builderSay(2100), 'twenty-one hundred');
+  assert.equal(L.builderSay(2104), 'twenty-one oh four');
+  assert.equal(L.builderSay(1196), 'eleven ninety-six');
+  assert.equal(L.builderSay(1200), 'twelve hundred');
+  assert.equal(L.builderSay(950), 'nine fifty');
+  assert.equal(L.builderSay(905), 'nine oh five');
+  assert.equal(L.builderSay(2000), 'two thousand');
+  assert.equal(L.builderSay(10), 'ten');
+  assert.equal(L.builderSay(0), 'zero');
+  assert.equal(L.builderSay(1200.5), 'twelve hundred point five');
+});
+
+test('natural lines keep the exact number', () => {
+  for (const r of [0, 0.3, 0.6, 0.9]) assert.match(L.naturalConfirm('hL', 2104, null, r), /twenty-one oh four/i);
+  assert.equal(L.naturalConfirm('hL', 2100, null, 0), 'Twenty-one hundred, left side. That right?');
+  assert.equal(L.naturalConfirm('aW', 10, 'same as last'), 'Ten again for the width allowance?');
+  assert.match(L.naturalConfirm('hL', 12, null, 0), /^Hm, check this\./);
+});
+
+test('what goes to the AI', () => {
+  for (const t of ['Yes.', 'Left, 2100.', 'No.', '2100', 'twenty one oh four', 'left 2100', 'yes', 'no 2102', 'top width 1196 mm', "it's 1200", 'right side one thousand'])
+    assert.equal(L.isSimple(t), true, t);
+  for (const t of ['hang on which one am I on', 'no make it twenty one oh two', "right one's a bit out call it 2104", 'say that again please'])
+    assert.equal(L.isSimple(t), false, t);
+});

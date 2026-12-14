@@ -405,6 +405,57 @@
     return `${item.windowLabel}, ${item.label.toLowerCase()}, ${sayNumber(item.length)}, mitre both ends.`;
   }
 
+
+  /* ---------- natural talk ---------- */
+  const ONES = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+  const TENS_W = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+  function words99(n) { return n < 20 ? ONES[n] : TENS_W[Math.floor(n / 10)] + (n % 10 ? '-' + ONES[n % 10] : ''); }
+  function words(n) {
+    if (n < 100) return words99(n);
+    if (n < 1000) return ONES[Math.floor(n / 100)] + ' hundred' + (n % 100 ? ' and ' + words99(n % 100) : '');
+    return words(Math.floor(n / 1000)) + ' thousand' + (n % 1000 ? (n % 1000 < 100 ? ' and ' : ' ') + words(n % 1000) : '');
+  }
+  /** Say a size the way a builder does: 2100 "twenty-one hundred", 2104 "twenty-one oh four", 1196 "eleven ninety-six". */
+  function builderSay(v) {
+    const r = Math.round(v * 10) / 10;
+    if (!Number.isInteger(r)) return builderSay(Math.floor(r)) + ' point ' + ONES[Math.round((r - Math.floor(r)) * 10)];
+    const n = r;
+    if (n < 0 || n >= 100000) return String(n);
+    if (n % 1000 === 0 && n > 0) return words(n);
+    if ((n >= 1000 && n < 10000) || (n >= 100 && n < 1000 && n % 100 !== 0)) {
+      const hi = Math.floor(n / 100), lo = n % 100;
+      if (lo === 0) return words99(hi) + ' hundred';
+      return words99(hi) + (lo < 10 ? ' oh ' + ONES[lo] : ' ' + words99(lo));
+    }
+    return words(n);
+  }
+  const SPOKEN = { hL: 'left side', hR: 'right side', wTop: 'top', wBot: 'bottom', wMid: 'middle', hC: 'centre', aW: 'width allowance', aH: 'height allowance' };
+  const pickOne = (arr, rnd) => arr[Math.floor((rnd === undefined ? Math.random() : rnd) * arr.length) % arr.length];
+  const capFirst = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+  function naturalConfirm(field, v, note, rnd) {
+    const n = builderSay(v), f = SPOKEN[field] || FIELD[field].label.toLowerCase();
+    if (note) return capFirst(n) + ' again for the ' + f + '?';
+    const warn = unusual(field, v) ? 'Hm, check this. ' : '';
+    return warn + pickOne([capFirst(n) + ', ' + f + '. That right?', capFirst(f) + ', ' + n + '?', 'Got ' + n + ' for the ' + f + '. Right?', capFirst(n) + ' on the ' + f + '?'], rnd);
+  }
+  const naturalAck = (rnd) => pickOne(['Grand.', 'Lovely.', 'Sound.', 'Got it.', 'Perfect.'], rnd);
+  function naturalPrompt(field, rnd) {
+    const f = SPOKEN[field] || FIELD[field].label.toLowerCase();
+    return pickOne([capFirst(f) + '?', 'Now the ' + f + '.', capFirst(f) + ' next.', 'And the ' + f + '?'], rnd);
+  }
+  const naturalNo = (field, rnd) => pickOne(['Grand, what is it?', 'OK, say it again.', 'No bother. What’s the ' + (SPOKEN[field] || 'size') + '?'], rnd);
+
+  /** Simple speech the phone understands by itself: numbers, size names, yes/no, filler. Anything else goes to the AI. */
+  const SIMPLE_EXTRA = new Set(['mm', 'mil', 'mils', 'millimetres', 'millimeters', 'its', 'it', 'is', 'the', 'a', 'and', 'yes', 'yeah', 'yep', 'yup', 'no', 'nope', 'ok', 'okay', 'correct', 'grand', 'taip', 'side', 'one']);
+  function isSimple(text) {
+    const tokens = normalize(text).split(' ').map((t) => t.replace(/^\.+|\.+$/g, '')).filter(Boolean);
+    if (!tokens.length) return true;
+    return tokens.every((t) => /^\d+(\.\d+)?$/.test(t) || t in UNITS || t in TEENS || t in TENS || HUNDRED.has(t) || THOUSAND.has(t) || POINT.has(t) || t in POS || t in DIM || ALLOW.has(t) || SIMPLE_EXTRA.has(t) || t === 'oh');
+  }
+  /** AI field names <-> app fields */
+  const AI_FIELD = { left: 'hL', right: 'hR', top: 'wTop', bottom: 'wBot' };
+  const TO_AI = { hL: 'left', hR: 'right', wTop: 'top', wBot: 'bottom' };
+
   /* ---------- formatting & read-back ---------- */
   function fmt(v) {
     if (v === null || v === undefined || !isFinite(v)) return '—';
@@ -492,7 +543,7 @@
     return { ok: clean.length > 0, surveys: clean, errors };
   }
 
-  const api = { FIELDS, FIELD, MODES, keysFor, parseMeasureCommand, cutList, parseSaw, sawSpeech, PIECES, WIDTHS, HEIGHTS, CONTEXTS, normalize, parseNumbers, parseUtterance, parseConfirm, readback, fmt, sayNumber, unusual, workshop, nextUnconfirmed, confirmValue, confirmedValue, validateBackup };
+  const api = { FIELDS, FIELD, MODES, keysFor, builderSay, naturalConfirm, naturalAck, naturalPrompt, naturalNo, isSimple, AI_FIELD, TO_AI, SPOKEN, parseMeasureCommand, cutList, parseSaw, sawSpeech, PIECES, WIDTHS, HEIGHTS, CONTEXTS, normalize, parseNumbers, parseUtterance, parseConfirm, readback, fmt, sayNumber, unusual, workshop, nextUnconfirmed, confirmValue, confirmedValue, validateBackup };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MeasureLogic = api;
 })(typeof self !== 'undefined' ? self : this);

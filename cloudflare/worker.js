@@ -68,9 +68,13 @@ export default {
         const body = await request.json().catch(() => ({}));
         const text = String(body.text || '').slice(0, MAX_TTS_CHARS).trim();
         if (!text) return json({ error: 'empty' }, 400, okOrigin);
-        const VOICES = ['angus', 'helios', 'athena', 'stella', 'asteria', 'orion', 'arcas', 'perseus', 'luna', 'hera', 'zeus', 'orpheus'];
-        const speaker = VOICES.includes(body.voice) ? body.voice : 'angus';   // angus = Irish English
-        const out = await env.AI.run('@cf/deepgram/aura-1', { text, speaker, encoding: 'mp3' });
+        // voice models: aura-1 (default, voice 'angus' = Irish) or aura-2-en (newer, more natural)
+        const AURA1 = ['angus', 'helios', 'athena', 'stella', 'asteria', 'orion', 'arcas', 'perseus', 'luna', 'hera', 'zeus', 'orpheus'];
+        const AURA2 = ['draco', 'pandora', 'hyperion', 'theia', 'apollo', 'athena', 'orion', 'luna', 'zeus', 'thalia', 'aries', 'odysseus'];
+        const useAura2 = body.model === 'aura-2';
+        const list = useAura2 ? AURA2 : AURA1;
+        const speaker = list.includes(body.voice) ? body.voice : (useAura2 ? 'draco' : 'angus');
+        const out = await env.AI.run(useAura2 ? '@cf/deepgram/aura-2-en' : '@cf/deepgram/aura-1', { text, speaker, encoding: 'mp3' });
         let audio = out;
         if (out && typeof out === 'object' && !(out instanceof ReadableStream) && out.audio) {
           audio = typeof out.audio === 'string' ? Uint8Array.from(atob(out.audio), (c) => c.charCodeAt(0)) : out.audio;

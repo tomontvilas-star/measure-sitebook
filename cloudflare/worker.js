@@ -1,6 +1,7 @@
 // Measure — Site book speech service (Cloudflare Workers AI, Free plan).
 // POST /stt  body: audio (webm/mp4/wav)  -> { text }
 // POST /tts  body: { text, voice? }      -> audio/mpeg  (Deepgram Aura-1, default voice 'angus')
+// POST /chat body: { heard, state }      -> { intent, items:[{field,value}], say }  (understands loose speech)
 // Every request needs header  X-Speech-Key: <SPEECH_KEY secret>  and comes from the app's own origin.
 // On the Free plan, when the daily free allowance is used up Cloudflare refuses the call — nothing is charged.
 
@@ -76,6 +77,48 @@ export default {
         }
         if (!audio) return json({ error: 'tts_format' }, 502, okOrigin);
         return new Response(audio, { status: 200, headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', ...cors(okOrigin) } });
+      }
+
+      if (url.pathname === '/chat') {
+        const body = await request.json().catch(() => ({}));
+        const heard = String(body.heard || '').slice(0, 300).trim();
+        const st = body.state || {};
+        if (!heard) return json({ intent: 'unclear', items: [], say: '' }, 200, okOrigin);
+        const FIELDS = ['left', 'right', 'top', 'bottom'];
+        const savedTxt = Object.entries(st.saved || {}).map(([k, v]) => `${k}=${Number(v)}`).join(', ') || 'nothing yet';
+        const sys = [
+          'You help a window and door fitter dictate measurements in millimetres while he works. You only interpret what he said.',
+          'Fields: left (left height), right (right height), top (top width), bottom (bottom width).',
+          `Field he is on now: ${FIELDS.includes(st.field) ? st.field : 'left'}. Value waiting for his yes/no: ${st.pending ? st.pending.field + '=' + Number(st.pending.value) : 'none'}. Already saved: ${savedTxt}.`,
+          'He has a strong accent and speech-to-text mishears: "button"=bottom, "write"/"rite"=right, "lift"=left, "tap"=top, "tousand"=thousand, "tree"=three, "oh"=zero.',
+          'Builder shorthand: "twenty-one oh four"=2104, "twelve hundred"=1200, "twelve ten"=1210, "nine fifty"=950. Numbers are millimetres.',
+          'Reply with ONLY a JSON object, no other text: {"intent": "value"|"yes"|"no"|"repeat"|"stop"|"question"|"unclear", "items": [{"field": "left"|"right"|"top"|"bottom", "value": number}], "say": string}.',
+          'intent "value": he gave one or more measurements. Use the named field, or the field he is on (or the waiting field when correcting). Several named values = several items in the order said.',
+          'If a value is waiting and he rejects it with a new number ("no, 2104", "make it 2104") use intent "value" with the waiting field.',
+          'intent "yes": he agrees the waiting value is right. intent "no": he says it is wrong without a new number.',
+          'intent "repeat": he wants it said again. intent "stop": pause/stop/wait. intent "question": he asks something; answer in "say" (max 15 words, friendly Irish site English, never invent measurements).',
+          'Never invent or change numbers he did not say. If unsure, use "unclear". "say" is empty unless intent is question.'
+        ].join('\n');
+        const out = await env.AI.run('@cf/google/gemma-4-26b-a4b-it', {
+          messages: [{ role: 'system', content: sys }, { role: 'user', content: heard }],
+          max_tokens: 200, temperature: 0.1
+        });
+        let text = '';
+        if (typeof out === 'string') text = out;
+        else if (out && typeof out.response === 'string') text = out.response;
+        else if (out && out.response && typeof out.response === 'object') text = JSON.stringify(out.response);
+        else if (out && out.choices && out.choices[0]) text = (out.choices[0].message && out.choices[0].message.content) || out.choices[0].text || '';
+        const m = text.replace(/```(json)?/g, '').match(/\{[\s\S]*\}/);
+        let r = {};
+        try { r = m ? JSON.parse(m[0]) : {}; } catch (e) { r = {}; }
+        const INTENTS = ['value', 'yes', 'no', 'repeat', 'stop', 'question', 'unclear'];
+        const intent = INTENTS.includes(r.intent) ? r.intent : 'unclear';
+        const items = (Array.isArray(r.items) ? r.items : [])
+          .map((x) => ({ field: String(x && x.field || '').toLowerCase(), value: Number(x && x.value) }))
+          .filter((x) => FIELDS.includes(x.field) && isFinite(x.value) && x.value >= 0 && x.value < 20000)
+          .slice(0, 4);
+        const say = intent === 'question' ? String(r.say || '').slice(0, 160) : '';
+        return json({ intent: intent === 'value' && !items.length ? 'unclear' : intent, items, say }, 200, okOrigin);
       }
       return json({ error: 'not_found' }, 404, okOrigin);
     } catch (e) {

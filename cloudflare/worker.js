@@ -99,10 +99,16 @@ export default {
           'intent "repeat": he wants it said again. intent "stop": pause/stop/wait. intent "question": he asks something; answer in "say" (max 15 words, friendly Irish site English, never invent measurements).',
           'Never invent or change numbers he did not say. If unsure, use "unclear". "say" is empty unless intent is question.'
         ].join('\n');
-        const out = await env.AI.run('@cf/google/gemma-4-26b-a4b-it', {
+        const debug = request.headers.get('X-Debug') === '1';
+        const model = (debug && request.headers.get('X-Model')) || env.CHAT_MODEL || '@cf/mistralai/mistral-small-3.1-24b-instruct';
+        let extra = {};
+        if (debug && request.headers.get('X-Extra')) { try { extra = JSON.parse(request.headers.get('X-Extra')); } catch (e) { extra = {}; } }
+        const t0 = Date.now();
+        const out = await env.AI.run(model, Object.assign({
           messages: [{ role: 'system', content: sys }, { role: 'user', content: heard }],
-          max_tokens: 200, temperature: 0.1
-        });
+          max_tokens: 160, temperature: 0.1
+        }, extra));
+        const ms = Date.now() - t0;
         let text = '';
         if (typeof out === 'string') text = out;
         else if (out && typeof out.response === 'string') text = out.response;
@@ -119,7 +125,7 @@ export default {
           .slice(0, 4);
         const say = intent === 'question' ? String(r.say || '').slice(0, 160) : '';
         const reply = { intent: intent === 'value' && !items.length ? 'unclear' : intent, items, say };
-        if (request.headers.get('X-Debug') === '1') reply.raw = typeof out === 'string' ? out : JSON.stringify(out).slice(0, 2000);
+        if (debug) { reply.raw = text.slice(0, 400); reply.ms = ms; reply.model = model; }
         return json(reply, 200, okOrigin);
       }
       return json({ error: 'not_found' }, 404, okOrigin);
